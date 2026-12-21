@@ -8155,6 +8155,11 @@ class SecureTerminal(_RenderedTextView):
                 if is_structural(cp)
                 else _RISK_LABELS.get(marking_class(cp), marking_class(cp)))
         info = QLabel(describe_codepoint(cp) + '\nRisk: ' + risk, dlg)
+        # PlainText, not the implicit AutoText default: the text is codepoint-derived
+        # and uses '\n' as its line break (AutoText drops newlines once it decides a
+        # string is rich). Declaring the format also means Qt's auto-detection never
+        # decides -- the only safe stance for attacker-adjacent content.
+        info.setTextFormat(Qt.TextFormat.PlainText)
         info.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
             | Qt.TextInteractionFlag.TextSelectableByKeyboard)
