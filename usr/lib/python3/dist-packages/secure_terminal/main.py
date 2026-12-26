@@ -593,7 +593,10 @@ class InfoTip(QLabel):
             painter.end()
         super().paintEvent(event)
 
-    def show_for(self, widget, text, zoom, theme, at_rect=None):
+    def show_for(self, widget, text, zoom, theme, at_rect=None, rich=False):
+        # Literal text unless the caller says otherwise: QLabel would guess the format
+        # from the content, and a tip can quote a title set by the running program.
+        self.setTextFormat(Qt.TextFormat.RichText if rich else Qt.TextFormat.PlainText)
         # at_rect (a GLOBAL QRect) anchors the tip to a sub-region of the widget -- the
         # hovered glyph for the terminal's per-character/gutter tips -- instead of the
         # whole widget, so a terminal-wide source does not push the tip below the terminal.
@@ -806,6 +809,7 @@ class _ToolTipFilter(QObject):
                 return super().eventFilter(obj, event)
             text = obj.toolTip()
             at_rect = None
+            rich = False
             if isinstance(obj, QTabBar):
                 # A tab's own tooltip (name / program / cwd, set per index) is what Qt
                 # would otherwise show via the native, dark-on-dark tab tooltip. Prefer
@@ -820,6 +824,7 @@ class _ToolTipFilter(QObject):
                         text = element
                     elif obj.tabToolTip(idx):
                         text = obj.tabToolTip(idx)
+                        rich = True            # _tab_tooltip escapes its values
                     # Anchor to the HOVERED tab's global rect, not the whole bar: else
                     # _place uses the bar's left edge (far left of the window), the tip
                     # lands away from the pointer, and moving toward it leaves the tab so
@@ -831,7 +836,7 @@ class _ToolTipFilter(QObject):
                 self._tip.show_for(obj, text,
                                    self._window.current_zoom_percent(),
                                    self._window.current_theme_key(),
-                                   at_rect=at_rect)
+                                   at_rect=at_rect, rich=rich)
                 return True                            # suppress the plain tooltip
         return super().eventFilter(obj, event)
 
