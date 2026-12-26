@@ -596,6 +596,9 @@ class InfoTip(QLabel):
     def show_for(self, widget, text, zoom, theme, at_rect=None, rich=False):
         # Literal text unless the caller says otherwise: QLabel would guess the format
         # from the content, and a tip can quote a title set by the running program.
+        # Cleared first: setTextFormat applies the new format to the text still set,
+        # which would read the previous tip as HTML.
+        self.clear()
         self.setTextFormat(Qt.TextFormat.RichText if rich else Qt.TextFormat.PlainText)
         # at_rect (a GLOBAL QRect) anchors the tip to a sub-region of the widget -- the
         # hovered glyph for the terminal's per-character/gutter tips -- instead of the
@@ -824,7 +827,8 @@ class _ToolTipFilter(QObject):
                         text = element
                     elif obj.tabToolTip(idx):
                         text = obj.tabToolTip(idx)
-                        rich = True            # _tab_tooltip escapes its values
+                        # _tab_tooltip escapes its values; it only fills SecureTabBar.
+                        rich = isinstance(obj, SecureTabBar)
                     # Anchor to the HOVERED tab's global rect, not the whole bar: else
                     # _place uses the bar's left edge (far left of the window), the tip
                     # lands away from the pointer, and moving toward it leaves the tab so
