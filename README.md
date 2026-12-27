@@ -50,7 +50,7 @@ It does nothing about the programs you deliberately run.
   status line *can* overwrite itself before you read it, the same way a progress
   bar does. Those four ops are what **tab completion** needs: Tab makes the shell
   rewrite the line you are typing in place. The **Line editing** setting
-  (Settings -> Text rendering) chooses how much of the current line a program may
+  (Settings > Global Settings) chooses how much of the current line a program may
   redraw: `full` (the default), `read-safe` (drop the four escapes; carriage return
   and backspace still act), or `append-only` (also neutralize those, so the current
   line can never be overwritten -- each neutralized redraw is flagged in the left

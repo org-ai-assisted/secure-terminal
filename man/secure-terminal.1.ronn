@@ -130,7 +130,7 @@ secure-terminal has two rendering modes, chosen per tab:
     stripped. A program can redraw its own current line, exactly as a carriage
     return does, but can never reach back to a line already scrolled past. Those
     four are what tab completion needs (Tab makes the shell rewrite the line you
-    are typing in place). The `line_editing` setting (Settings > Text rendering >
+    are typing in place). The `line_editing` setting (Settings > Global Settings >
     Line editing) chooses how much of the current line a program may redraw: `full`
     (the default), `read-safe` (drop the four escapes; carriage return and backspace
     still act), or `append-only` (also neutralize those, so the line can never be
