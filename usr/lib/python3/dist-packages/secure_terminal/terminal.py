@@ -3484,18 +3484,17 @@ class SecureTerminal(_RenderedTextView):
         return getattr(self, '_tui', False)
 
     def _text_area(self):
-        """The viewport size MINUS the document margins, i.e. the pixels actually
-        available for text. Dividing the raw viewport width instead gave the grid
-        one column too many -- it overflowed by the margin and showed a useless
-        horizontal scrollbar (and nano-style apps drew past the right edge).
+        """The size available for text, i.e. MINUS the document margins. Dividing the raw
+        viewport width instead gives the grid one column too many: it overflows by the
+        margin and shows a useless horizontal scrollbar (and nano-style apps draw past the
+        right edge).
 
         The vertical scrollbar's width is reserved EVERYWHERE the bar could ever
-        appear -- i.e. the whole primary buffer, whether the bar is shown (Qt already
-        removed it) or hidden (we subtract it) or not-yet-needed (an empty grid that
-        will gain scrollback). Keeping it reserved across all three keeps the column
-        count STABLE, so neither an AsNeeded bar toggle NOR the no-scrollback ->
-        scrollback transition changes the width -> no SIGWINCH, no flicker loop (nano),
-        no reflow the instant the first line scrolls off.
+        appear -- i.e. the whole primary buffer, whether the bar is shown or hidden or
+        not-yet-needed (an empty grid that will gain scrollback). Keeping it reserved
+        across all three keeps the column count STABLE, so neither an AsNeeded bar toggle
+        NOR the no-scrollback -> scrollback transition changes the width -> no SIGWINCH, no
+        flicker loop (nano), no reflow the instant the first line scrolls off.
 
         The ALT SCREEN is the one exception: it is a fixed canvas with NO scrollback
         that can never gain any (leaving alt screen returns to the primary buffer), so
@@ -3507,8 +3506,8 @@ class SecureTerminal(_RenderedTextView):
         A CLI tab keeps its own scrollback and bar, so output entering the alt screen must
         not drop the reserve there -- unless a session entered in TUI mode is still held
         (_alt_saved): switching the view must not resize its program. Accepted limitation:
-        if that program exits while in CLI mode, its width stays until the next resize, and the
-        stale _alt_saved gives a later full-screen program in the same tab that width too.
+        if that program exits while in CLI mode, its width stays until the next resize, and
+        the stale _alt_saved gives a later full-screen program in the same tab that width.
 
         The advisory banner is a TRUE overlay (floated over the top of the viewport by
         _position_banner, reserving NO viewport pixels), so it does not enter this height
@@ -3517,17 +3516,13 @@ class SecureTerminal(_RenderedTextView):
         keeps every row -- its bottom line is never clipped by a reserved band. The banner
         briefly covers the top row while shown; Qt repaints that region when it hides."""
         margin = int(self.document().documentMargin())
-        vp = self.viewport()
-        bar = self.verticalScrollBar()
-        alt = self._alt_screen and (self.tui_active() or self._alt_saved is not None)
-        bar_width = bar.sizeHint().width()
-        # Start from the width without a bar, so showing or hiding it changes nothing.
-        # isVisibleTo: a background tab's bar is not isVisible(), yet Qt already removed it.
-        width = vp.width() + (bar_width if bar.isVisibleTo(self) else 0)
-        if not alt:
-            width -= bar_width
-        return (max(1, width - 2 * margin),
-                max(1, vp.height() - 2 * margin))
+        # Not the viewport size: that changes when a bar is shown or hidden.
+        area = self.contentsRect().marginsRemoved(self.viewportMargins())
+        width, height = area.width(), area.height()
+        if not (self._alt_screen and (self.tui_active() or self._alt_saved is not None)):
+            width -= self.verticalScrollBar().sizeHint().width()
+            height = self.viewport().height()
+        return (max(1, width - 2 * margin), max(1, height - 2 * margin))
 
     def _line_pitch(self):
         """The REAL painted vertical pitch of one grid row, in device pixels, as a FLOAT.
