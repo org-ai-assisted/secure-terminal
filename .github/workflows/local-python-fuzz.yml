@@ -75,8 +75,8 @@ jobs:
       security-events: write
     steps:
       - name: Checkout repository
-        ## https://github.com/actions/checkout/releases/tag/v6.0.2
-        ## > de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        ## https://github.com/actions/checkout/releases/tag/v7.0.1
+        ## > 3d3c42e5aac5ba805825da76410c181273ba90b1
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
@@ -143,8 +143,8 @@ jobs:
       security-events: write
     steps:
       - name: Checkout repository
-        ## https://github.com/actions/checkout/releases/tag/v6.0.2
-        ## > de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        ## https://github.com/actions/checkout/releases/tag/v7.0.1
+        ## > 3d3c42e5aac5ba805825da76410c181273ba90b1
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
@@ -215,8 +215,8 @@ jobs:
       ## contents:read covers cache reads.
     steps:
       - name: Checkout repository
-        ## https://github.com/actions/checkout/releases/tag/v6.0.2
-        ## > de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        ## https://github.com/actions/checkout/releases/tag/v7.0.1
+        ## > 3d3c42e5aac5ba805825da76410c181273ba90b1
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
