@@ -3504,6 +3504,8 @@ class SecureTerminal(_RenderedTextView):
         TUI). There, and only there, we reserve nothing and reclaim the column. The
         width still changes by one column when ENTERING/LEAVING the alt screen, but that
         is already a full mode switch the program redraws around -- not a toggle loop.
+        A CLI tab is never on the alt screen: it keeps its own scrollback and bar, so output
+        entering the alt screen must not drop the reserve there (hence alt_active()).
 
         The advisory banner is a TRUE overlay (floated over the top of the viewport by
         _position_banner, reserving NO viewport pixels), so it does not enter this height
@@ -3516,7 +3518,7 @@ class SecureTerminal(_RenderedTextView):
         bar = self.verticalScrollBar()
         reserve = (bar.sizeHint().width()
                    if (bar is not None and not bar.isVisible()
-                       and not self._alt_screen)
+                       and not self.alt_active())
                    else 0)
         return (max(1, vp.width() - reserve - 2 * margin),
                 max(1, vp.height() - 2 * margin))
