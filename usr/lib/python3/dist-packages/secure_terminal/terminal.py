@@ -3506,7 +3506,9 @@ class SecureTerminal(_RenderedTextView):
         is already a full mode switch the program redraws around -- not a toggle loop.
         A CLI tab keeps its own scrollback and bar, so output entering the alt screen must
         not drop the reserve there -- unless a session entered in TUI mode is still held
-        (_alt_saved): switching the view must not resize its program.
+        (_alt_saved): switching the view must not resize its program. Accepted limitation:
+        if that program exits while in CLI mode, its width stays until the next resize, and the
+        stale _alt_saved gives a later full-screen program in the same tab that width too.
 
         The advisory banner is a TRUE overlay (floated over the top of the viewport by
         _position_banner, reserving NO viewport pixels), so it does not enter this height
@@ -3518,11 +3520,13 @@ class SecureTerminal(_RenderedTextView):
         vp = self.viewport()
         bar = self.verticalScrollBar()
         alt = self._alt_screen and (self.tui_active() or self._alt_saved is not None)
+        bar_width = bar.sizeHint().width()
+        # Start from the width without a bar, so showing or hiding it changes nothing.
         # isVisibleTo: a background tab's bar is not isVisible(), yet Qt already removed it.
-        reserve = (bar.sizeHint().width()
-                   if bar is not None and not bar.isVisibleTo(self) and not alt
-                   else 0)
-        return (max(1, vp.width() - reserve - 2 * margin),
+        width = vp.width() + (bar_width if bar.isVisibleTo(self) else 0)
+        if not alt:
+            width -= bar_width
+        return (max(1, width - 2 * margin),
                 max(1, vp.height() - 2 * margin))
 
     def _line_pitch(self):
