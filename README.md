@@ -105,8 +105,8 @@ The safety model above does not cost you the usual conveniences:
   the shell.
 - **Text zoom.** `Ctrl+wheel`, `Ctrl+plus` / `Ctrl+minus`, or the percentage box
   in the top right (Up/Down keys or type a value). `Ctrl+0` resets to 100%.
-- **Themes.** White-on-black and black-on-white, under **View -> Theme**. Plain,
-  high-contrast, no syntax coloring.
+- **Themes.** White-on-black and black-on-white, under
+  **Settings > Global Settings > Theme**. Plain, high-contrast, no syntax coloring.
 - **Unicode display mode** (top bar, per tab, default **Detail**). Detail names
   every non-ASCII character inline as `<U+XXXX NAME>` (the codepoint plus its
   official Unicode name, what `unicode-show` annotates), so a homoglyph reads as its
@@ -156,13 +156,13 @@ The safety model above does not cost you the usual conveniences:
   files are read; within a directory they apply in lexical order, later winning.
   The app writes its own settings to
   `~/.config/secure-terminal.d/20_auto-generated.conf` (a higher-numbered `.conf`
-  you hand-maintain, e.g. `50_user.conf`, wins over it). **Settings -> Folders &
+  you hand-maintain, e.g. `50_user.conf`, wins over it). **Settings > Folders &
   Files...** shows every location with Copy and Open buttons.
 - **Tabs you can name and colour.** Double-click a tab to rename it; right-click
   for rename, a colour, or close. Handy when several tabs each run a different
   TUI. A user name and a program-set title are kept separately (your name wins as
   the label; the program title shows in the tooltip).
-- **Run a specific program** (File -> New Tab Running..., `Ctrl+Shift+R`). Opens
+- **Run a specific program** (File > New Tab Running..., `Ctrl+Shift+R`). Opens
   a tab straight into `ssh host`, `tmux`, `claude`, etc. instead of the login
   shell. A plain new tab (`Ctrl+Shift+T`) still runs `$SHELL`.
 - **Program-set title, shown as untrusted** (default on). In TUI mode a program
@@ -176,11 +176,12 @@ The safety model above does not cost you the usual conveniences:
 ## TUI mode (opt-in, run full-screen programs)
 
 The strict line mode above cannot run curses apps, because they are driven
-entirely by the escape sequences it refuses to parse. **TUI mode** (top bar and
-**View -> TUI mode**, per tab, default off, needs `python3-pyte`) relaxes that so
-you can run `ssh`, an editor, `htop`, the Claude Code CLI, and use the shell's own
-completion menus and progress displays. A yellow indicator and a hover tooltip
-flag it while it is active, because it is a deliberate, lower-guarantee mode:
+entirely by the escape sequences it refuses to parse. **TUI mode** (top bar, per
+tab, or **Settings > Global Settings > TUI mode (new tabs)**; default off, needs
+`python3-pyte`) relaxes that so you can run `ssh`, an editor, `htop`, the Claude Code
+CLI, and use the shell's own completion menus and progress displays. A yellow
+indicator and a hover tooltip flag it while it is active, because it is a deliberate,
+lower-guarantee mode:
 
 - Escapes are interpreted, but inside an isolated in-memory screen model (`pyte`)
   that has no OS reach: it **cannot touch the system clipboard**, so that exfil

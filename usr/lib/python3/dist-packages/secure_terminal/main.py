@@ -4772,8 +4772,8 @@ class MainWindow(QMainWindow):
         self._persist()
 
     def _sync_paste_delay_menu(self):
-        """Reflect the current paste delay in the View -> Paste delay check-marks.
-        The menu is built once, so a change via the settings dialog (or a custom
+        """Reflect the current paste delay in the Paste delay actions.
+        They are built once, so a change via the settings dialog (or a custom
         config value outside the presets) would otherwise leave a stale or missing
         mark. A non-preset value leaves every entry unchecked."""
         for secs, act in getattr(self, '_paste_delay_actions', {}).items():
