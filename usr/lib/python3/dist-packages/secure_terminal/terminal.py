@@ -3504,8 +3504,9 @@ class SecureTerminal(_RenderedTextView):
         TUI). There, and only there, we reserve nothing and reclaim the column. The
         width still changes by one column when ENTERING/LEAVING the alt screen, but that
         is already a full mode switch the program redraws around -- not a toggle loop.
-        A CLI tab is never on the alt screen: it keeps its own scrollback and bar, so output
-        entering the alt screen must not drop the reserve there (hence alt_active()).
+        A CLI tab keeps its own scrollback and bar, so output entering the alt screen must
+        not drop the reserve there -- unless a session entered in TUI mode is still held
+        (_alt_saved): switching the view must not resize its program.
 
         The advisory banner is a TRUE overlay (floated over the top of the viewport by
         _position_banner, reserving NO viewport pixels), so it does not enter this height
@@ -3516,9 +3517,10 @@ class SecureTerminal(_RenderedTextView):
         margin = int(self.document().documentMargin())
         vp = self.viewport()
         bar = self.verticalScrollBar()
+        alt = self._alt_screen and (self.tui_active() or self._alt_saved is not None)
+        # isVisibleTo: a background tab's bar is not isVisible(), yet Qt already removed it.
         reserve = (bar.sizeHint().width()
-                   if (bar is not None and not bar.isVisible()
-                       and not self.alt_active())
+                   if bar is not None and not bar.isVisibleTo(self) and not alt
                    else 0)
         return (max(1, vp.width() - reserve - 2 * margin),
                 max(1, vp.height() - 2 * margin))
