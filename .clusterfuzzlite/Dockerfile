@@ -18,17 +18,15 @@
 ##
 ## The digest below is kept in sync across our packages (helper-scripts,
 ## kloak, ...) so every repo builds on the same audited base. It is
-## resolved from the 'ubuntu-20-04' tag via the registry manifest API
+## resolved from the 'ubuntu-24-04' tag via the registry manifest API
 ## (verification step, not trust source):
-##   https://gcr.io/v2/oss-fuzz-base/base-builder-python/manifests/ubuntu-20-04
+##   https://gcr.io/v2/oss-fuzz-base/base-builder-python/manifests/ubuntu-24-04
 ##   (docker-content-digest header)
 ##
-## The ubuntu-20-04 tag matches clusterfuzzlite-run-fuzzers:v1's ABI
-## (glibc 2.31), so binaries built in the base-builder load in the run
-## container. :latest is Ubuntu 24.04 and does not match. Do not move to
-## ubuntu-24-04 without also forking CFLite to override its hardcoded run
-## image.
-FROM gcr.io/oss-fuzz-base/base-builder-python:ubuntu-20-04@sha256:1ac95f57d27cc13515d26919d24ae225ebb08016db8ecd190efa335fc3c1edf8
+## The ubuntu-24-04 tag matches the Ubuntu release of
+## clusterfuzzlite-run-fuzzers:v1, so binaries built in the base-builder load
+## in the run container. Move the tag only together with that image.
+FROM gcr.io/oss-fuzz-base/base-builder-python:ubuntu-24-04@sha256:1acf413501a9ade1fcce38e141845912d816a63c5397a2fa50b279c211ef5151
 
 ## sanitize.py imports regex unconditionally: the grapheme-cluster flood cap
 ## needs UAX #29 \X, which the stdlib re cannot express. The base image has no
