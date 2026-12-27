@@ -4194,7 +4194,8 @@ class MainWindow(QMainWindow):
                   "'never' the text is NOT stripped -- so you can still paste/copy "
                   'real unicode -- but nothing checks it, so this lamp turns red the '
                   'moment risky text actually crosses, to keep the risk visible.\n\n'
-                  'Set the levels under View or Global settings > Paste/Copy review.')
+                  'Set the levels under Settings > Global Settings > Paste review and '
+                  'Copy review.')
         if self._unreviewed_risk:
             return ('#e5484d', 'review!',
                     'Review: risky text has crossed UNREVIEWED (red).\n\n' + common)
@@ -5489,10 +5490,7 @@ class MainWindow(QMainWindow):
             'Deny still wins over this.')
         self.act_clip_read_always.toggled.connect(self.set_clipboard_read_always)
 
-        # Bell stays on the View menu: it is NOT a Global-settings duplicate (no dialog
-        # twin), so it does not cause the menu/dialog scope inconsistency the dedup
-        # removed. Its channels are per-tab.
-        # Bell lives in Global settings now (all four channels + the sound file). The
+        # Bell lives in Global settings (all four channels + the sound file). The
         # channel/sound QActions are kept as hidden state-holders: _apply_locks greys
         # them, _sync_chrome_to_tab ticks the channels, _update_bell_tray_action drives
         # the tray channel -- the dialog's Bell section is the user-facing control.
