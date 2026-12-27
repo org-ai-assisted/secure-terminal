@@ -95,7 +95,7 @@ _FROZEN_MESSAGE = (
     '(its output is still read). A TUI tab freezes automatically in an expanding badge mode '
     '(State/Reveal/Detail), since the fixed grid cannot show a <U+XXXX> badge inline. Unfreeze (or '
     'switch to Box/Show) to resume the live view; Save Screen State Dump for a savable capture. '
-    'Turn this notice off under View > Unicode > Notify on freeze.')
+    'Turn this notice off under Settings > Global Settings > Notify on freeze.')
 
 # Appended to the Reveal/Detail controls while they are unavailable (TUI grid
 # active). Stripped again when CLI mode restores them, so the note never lingers.
@@ -2051,7 +2051,7 @@ class MainWindow(QMainWindow):
         # An over-cap unterminated OSC fires BOTH escape_suppressed (first) and this
         # osc_used('osc_other') in one read. The suppression notice is the actionable
         # diagnosis (the program is misbehaving); "an application used an OSC escape --
-        # enable it under View > OSC features" is a MISdiagnosis there (enabling the
+        # enable it in Global Settings" is a MISdiagnosis there (enabling the
         # feature does not end the discard). So the freeze notice wins: skip clobbering
         # an active 'escape' advisory, and leave this type un-marked so a later, real
         # OSC use in the same tab can still notice.
@@ -2071,9 +2071,9 @@ class MainWindow(QMainWindow):
             label = 'an escape'
         self._on_advise(term, 'An application used an OSC escape (' + label + '), '
                         'which secure-terminal neutralized. Enable it in TUI mode '
-                        'under View > OSC features if you trust the source; turn '
-                        'this notice off (all or per type) in View > Notify on '
-                        'OSC use.',
+                        'under Settings > Global Settings > OSC escape features if '
+                        'you trust the source; turn this notice off (all or per type) '
+                        'under Notify on OSC use there.',
                         'osc')
 
     def _on_escape_suppressed(self, term):
@@ -3570,7 +3570,7 @@ class MainWindow(QMainWindow):
 
     def _apply_tooltip_style(self, theme):
         """Style Qt's native QToolTip app-wide so it is readable in either theme. Menu
-        action hints (View > OSC features risk hints, ...) go to the native tooltip, not
+        action hints (Global Settings risk hints, ...) go to the native tooltip, not
         the custom InfoTip (_ToolTipFilter leaves QMenu to Qt), and the platform default
         can paint dark text on a dark ground. Matches the InfoTip card via _TIP_COLORS. A
         QToolTip-only rule at the app level does not disturb the per-widget stylesheets
@@ -4055,7 +4055,8 @@ class MainWindow(QMainWindow):
                     'Untrusted output can now trigger these side-effects (not only a '
                     'program you chose to run -- any output, including a file you view '
                     'or a server banner), and a BACKGROUND TUI tab counts. Turn them '
-                    'off under View > OSC features to return to green.\n\n'
+                    'off under Settings > Global Settings > OSC escape features to '
+                    'return to green.\n\n'
                     + _OSC_THREAT_MODEL)
         if armed_l:
             labels = ', '.join(OSC_FEATURE_BY_KEY[k][0] for k in armed_l)
@@ -4065,14 +4066,16 @@ class MainWindow(QMainWindow):
                     'the opt-in TUI mode, and no tab is in TUI now, so no output can '
                     'trigger them -- there is no live risk. A tab switching to TUI '
                     'activates them (at your own risk); turn them off under '
-                    'View > OSC features.\n\n' + _OSC_THREAT_MODEL)
+                    'Settings > Global Settings > OSC escape features.\n\n'
+                    + _OSC_THREAT_MODEL)
         return ('#1f8a54', 'OSC off',
                 'OSC: all neutralized (green).\n\n'
                 'Every way OUTPUT can reach out of the terminal (set the window '
                 'title, write your clipboard, make hyperlinks, change colours, '
                 '...) is turned off, so viewing untrusted output cannot trigger '
                 'those side-effects. Enable individual ones in TUI mode under '
-                'View > OSC features, at your own risk.\n\n' + _OSC_THREAT_MODEL)
+                'Settings > Global Settings > OSC escape features, at your own '
+                'risk.\n\n' + _OSC_THREAT_MODEL)
 
     def _display_level(self):
         """The display (unicode) risk axis as (colour, short, detail). Show
@@ -4527,8 +4530,8 @@ class MainWindow(QMainWindow):
         act.setEnabled(self._systray)
         tip = self._bell_tray_base_tip
         if not self._systray:
-            tip += ('\n\nEnable the system tray (View > System tray icon) to use '
-                    'this channel.')
+            tip += ('\n\nEnable the system tray (Settings > Global Settings > System '
+                    'tray icon) to use this channel.')
         act.setToolTip(tip)
 
     # -- clipboard sanitizer (in-process; shares this window's single tray icon) --
@@ -6122,9 +6125,8 @@ class MainWindow(QMainWindow):
         return True
 
     def show_global_settings(self):
-        """One dialog for the defaults that otherwise live scattered across the
-        View menu. On accept the choices apply to every open tab and become the
-        default for new ones."""
+        """One dialog for the defaults of every tab. On accept the choices apply to every
+        open tab and become the default for new ones."""
         dialog = _ZoomDialog(self)      # Ctrl+wheel live-zooms the chrome (below)
         dialog.setWindowTitle('Global settings')
         outer = QVBoxLayout(dialog)
@@ -6133,11 +6135,9 @@ class MainWindow(QMainWindow):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        # Sideways scroll is never wanted here (it reads as "the settings scroll
-        # right"); the dialog is opened wide enough below to fit the content plus the
-        # vertical scrollbar, so nothing clips. Vertical stays AsNeeded.
-        scroll.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # Both bars stay AsNeeded. The dialog opens wide enough below to need no sideways
+        # scroll, unless the screen is narrower than the content: then the bar is the only
+        # way to reach the controls on the right.
         content = QWidget()
         content_layout = QVBoxLayout(content)
         content_layout.setSpacing(12)
@@ -6304,12 +6304,11 @@ class MainWindow(QMainWindow):
         _tip_row(osc_section, 'Always allow clipboard read', clip_read_always,
                  'Let a program read the system clipboard (OSC 52) WITHOUT a per-request '
                  'prompt. OFF by default -- persisting this lets programs read your '
-                 'clipboard silently every session. Also on the View menu.')
+                 'clipboard silently every session.')
 
         # Notice controls: the master "All OSC notices" plus one toggle per type,
-        # mirroring the View > Notify on OSC use submenu and the OSC-features rows
-        # above. A type notifies when the master is on AND its own box is ticked;
-        # the title/palette types are unticked by default (OSC_NOTICE_DEFAULT_OFF).
+        # mirroring the OSC-features rows above. A type notifies when the master is on AND
+        # its own box is ticked; the title/palette types are unticked by default (OSC_NOTICE_DEFAULT_OFF).
         notice_section = _section('Notify on OSC use')
         osc = QCheckBox()
         osc.setChecked(self._osc_notice)
@@ -6616,9 +6615,8 @@ class MainWindow(QMainWindow):
                        + _m.top() + _m.bottom() + outer.spacing() + 8)
             # Reserve the REAL vertical-scrollbar width plus the outer layout margins,
             # so when the height cap engages the vbar and Qt steals its width from the
-            # viewport, the content still fits at its natural width -- no horizontal
-            # overflow (the horizontal bar is AlwaysOff above; an undersized allowance
-            # would clip instead of scroll).
+            # viewport, the content still fits at its natural width -- no horizontal bar
+            # unless the screen is too narrow.
             _sb = scroll.verticalScrollBar().sizeHint().width()
             _need_w = (_chint.width() + _m.left() + _m.right()
                        + 2 * scroll.frameWidth() + _sb + 4)
@@ -6711,7 +6709,7 @@ class MainWindow(QMainWindow):
         if 'osc_notice_types' in opts and 'osc_notice_off' not in self._locked:
             off = {k for k, notify in opts['osc_notice_types'].items() if not notify}
             self._osc_notice_off = off
-            for k, act in self._osc_notice_actions.items():   # keep View menu in sync
+            for k, act in self._osc_notice_actions.items():   # keep the hidden actions in sync
                 act.setChecked(k not in off)
             if off:
                 self._clear_advisories('osc')   # drop a showing notice for a muted type

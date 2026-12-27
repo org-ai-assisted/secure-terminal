@@ -139,7 +139,7 @@ The safety model above does not cost you the usual conveniences:
 - **Save transcript** (File menu, `Ctrl+Shift+S`). Writes the current tab's
   scrollback to a file. Because the buffer is already sanitized plain ASCII, the
   saved file is safe to open anywhere, unlike a normal terminal's raw log.
-- **Scrollback length** (View menu): 1,000 / 10,000 / 100,000 lines or Unlimited
+- **Scrollback length** (Global Settings): 1,000 / 10,000 / 100,000 lines or Unlimited
   (default). Held in memory while running.
 - **Session restore** (File menu, on by default). On exit the open tabs -- their
   names, colours, per-tab settings and scrollback -- are saved to
