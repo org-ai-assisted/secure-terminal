@@ -253,7 +253,7 @@ def collect(screen, *, mode, columns, alt_screen, saved_primary, mouse_modes,
     }
     default_tabs = set(range(8, screen.columns, 8))
     # Stops past the grid have no effect; the screen keeps them for a later widening.
-    tabs = {stop for stop in screen.tabstops if stop < screen.columns}
+    tabs = {column for column in range(screen.columns) if column in screen.tabstops}
     snap['tabstops'] = ('default' if tabs == default_tabs
                         else sorted(tabs))
     rows = []

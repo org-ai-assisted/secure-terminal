@@ -95,7 +95,7 @@ jobs:
         ## falls behind does not fail with "missing PyQt6.QtMultimedia" -- the app
         ## never starts, the --test-canary positive control does not fire, and the
         ## harness refuses to trust the whole run. One source of truth instead.
-        ## The trixie->noble package-name translation and the dm-consumer read live
+        ## The trixie->Ubuntu package-name translation and the dm-consumer read live
         ## in the script (a file can be linted/tested; an inline -c/stdin program
         ## cannot -- R-193).
         run: |

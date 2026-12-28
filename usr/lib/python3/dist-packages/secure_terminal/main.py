@@ -1479,13 +1479,15 @@ class _TerminalTabs(QTabWidget):
     """The tab widget; its bar is the SecureTabBar that MainWindow installs."""
 
     if TYPE_CHECKING:  # pragma: no cover - never true at run time
-        def tabBar(self) -> SecureTabBar: ...
+        def tabBar(self) -> SecureTabBar:
+            raise NotImplementedError
 
 
 class MainWindow(QMainWindow):
     if TYPE_CHECKING:  # pragma: no cover - never true at run time
         # Creates the bar on first use, so never None.
-        def statusBar(self) -> QStatusBar: ...
+        def statusBar(self) -> QStatusBar:
+            raise NotImplementedError
 
     def __init__(self, launch=None, cg_base=None, is_primary=True):
         super().__init__()
@@ -3303,13 +3305,22 @@ class MainWindow(QMainWindow):
             flags |= QTextDocument.FindFlag.FindCaseSensitively
         return flags
 
+    @staticmethod
+    def _catch_up_for_search(term):
+        """Bring the document level with the output. Rendering pauses while text is selected,
+        and each step of a search leaves its match selected."""
+        cursor = term.textCursor()
+        cursor.clearSelection()
+        term.setTextCursor(cursor)
+        term._force_current_frame()
+
     def _highlight_matches(self, term, query, flags):
         """Highlight every match of `query` in `term`; return the match count."""
         if not query:
             term.setExtraSelections([])
             return 0
         selections = []
-        term._force_current_frame()      # a hidden tab's document trails its output
+        self._catch_up_for_search(term)
         doc = term.document()
         cursor = QTextCursor(doc)
         fmt = self._find_format()
@@ -3402,10 +3413,7 @@ class MainWindow(QMainWindow):
             other = self.tabs.widget(idx)
             if not isinstance(other, SecureTerminal):
                 continue                  # skip a not-yet-restored placeholder tab
-            cursor = other.textCursor()
-            cursor.clearSelection()       # rendering pauses while text is selected
-            other.setTextCursor(cursor)
-            other._force_current_frame()  # a hidden tab's document trails its output
+            self._catch_up_for_search(other)
             cursor = other.textCursor()
             cursor.movePosition(QTextCursor.MoveOperation.End if backward
                                 else QTextCursor.MoveOperation.Start)

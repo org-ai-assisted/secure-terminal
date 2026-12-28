@@ -101,8 +101,27 @@ from wcwidth import wcwidth
 # combining marks, so any conformant text stays untouched.
 _TUI_COMBINE_CAP = 32
 
-# Wider than any real grid; bounds the set of default tab stops.
-_TAB_STOP_LIMIT = 4096
+
+class _DefaultTabStops:
+    """Tab stops every 8 columns at any width, plus the columns a program changed."""
+
+    def __init__(self):
+        self._changed = set()
+
+    @staticmethod
+    def _is_default(column):
+        return column > 0 and column % 8 == 0
+
+    def __contains__(self, column):
+        return self._is_default(column) != (column in self._changed)
+
+    def add(self, column):
+        if column not in self:
+            self._changed ^= {column}
+
+    def discard(self, column):
+        if column in self:
+            self._changed ^= {column}
 
 
 class _SafeHistoryScreen(pyte.HistoryScreen):
@@ -129,7 +148,7 @@ class _SafeHistoryScreen(pyte.HistoryScreen):
     # read. Annotation only (no value) -- pyte's __init__ still sets the instance values.
     lines: int
     columns: int
-    tabstops: set[int]
+    tabstops: Any                    # _DefaultTabStops, or a plain set after ESC[3g
 
     # Rows pushed into history.top since the last render. A hidden tab is not rendered, so
     # this tells how close its unrendered rows are to being evicted (see _schedule_render).
@@ -305,12 +324,34 @@ class _SafeHistoryScreen(pyte.HistoryScreen):
     def reset_tabstops(self):
         # Kept independent of the grid width, as in xterm: a resize neither loses a stop nor
         # brings a cleared one back. tab() clamps to the grid.
-        self.tabstops = set(range(8, _TAB_STOP_LIMIT, 8))
+        self.tabstops = _DefaultTabStops()
 
     def tab(self, *_extra, **_kwargs):
         last = self.columns - 1
-        self.cursor.x = min(min((stop for stop in self.tabstops if stop > self.cursor.x),
-                                default=last), last)
+        self.cursor.x = next((column for column in range(self.cursor.x + 1, last)
+                              if column in self.tabstops), last)
+
+    # With a wrap pending, pyte's cursor.x is one past the last column it stands on.
+    def set_tab_stop(self, *_extra, **_kwargs):
+        self.tabstops.add(min(self.cursor.x, self.columns - 1))
+
+    def clear_tab_stop(self, how=0, *_extra, **_kwargs):
+        if how == 0:
+            self.tabstops.discard(min(self.cursor.x, self.columns - 1))
+        else:
+            super().clear_tab_stop(how)
+
+    def resize(self, lines=None, columns=None):
+        super().resize(lines, columns)
+        self._clamp_cursor()
+
+    def _clamp_cursor(self):
+        # pyte leaves the cursor past a shrunk grid, where text is stored but not shown until
+        # the window grows back. x == columns is its pending wrap: kept, so the next
+        # character wraps instead of overwriting the last column.
+        self.cursor.y = min(self.cursor.y, self.lines - 1)
+        if self.cursor.x > self.columns:
+            self.cursor.x = self.columns - 1
 
     def resize_preserving_scrollback(self, lines, columns):
         """Resize the PRIMARY screen the way real terminals do a HEIGHT SHRINK, instead of
@@ -353,6 +394,7 @@ class _SafeHistoryScreen(pyte.HistoryScreen):
             self.lines, self.columns = lines, columns
             self.dirty.update(range(lines))
             self.set_margins()
+            self._clamp_cursor()
         else:
             self.resize(lines, columns)
 
@@ -1489,12 +1531,17 @@ class _RenderedTextView(QPlainTextEdit):
 
     if TYPE_CHECKING:  # pragma: no cover - never true at run time
         # PyQt types these as possibly None; a text view always has all four.
-        def document(self) -> QTextDocument: ...
-        def viewport(self) -> QWidget: ...
-        def verticalScrollBar(self) -> QScrollBar: ...
-        def horizontalScrollBar(self) -> QScrollBar: ...
+        def document(self) -> QTextDocument:
+            raise NotImplementedError
+        def viewport(self) -> QWidget:
+            raise NotImplementedError
+        def verticalScrollBar(self) -> QScrollBar:
+            raise NotImplementedError
+        def horizontalScrollBar(self) -> QScrollBar:
+            raise NotImplementedError
         _mode: str                               # both from the subclass
-        def _grid_mode(self) -> bool: ...
+        def _grid_mode(self) -> bool:
+            raise NotImplementedError
 
     def _setup_rendered_view(self):
         """Establish the shared render state + child widgets for a fresh view. Called by a
@@ -1540,6 +1587,7 @@ class _RenderedTextView(QPlainTextEdit):
         font.setFamily(family)
         font.setStyleHint(QFont.StyleHint.Monospace)
         font.setFixedPitch(True)
+        # Not 'rlig': those joins are required spelling, e.g. Arabic lam-alef.
         for _tag in ('liga', 'clig', 'calt', 'dlig'):
             font.setFeature(QFont.Tag(_tag), 0)
         font.setPointSize(size)
@@ -2647,7 +2695,8 @@ class SecureTerminal(_RenderedTextView):
         # its latest frame at once.
         self._render_active = True
         self._HIDDEN_RENDER_MS = 500
-        self._render_deferred = False     # hidden: the model is ahead of the document
+        self._render_deferred = False     # the model is ahead of the document
+        self._rendered_early = False      # see _render_before_eviction
         # Coalesce a burst of zoom steps into ONE font apply (see apply_zoom).
         self._zoom_timer = QTimer(self)
         self._zoom_timer.setSingleShot(True)
@@ -2967,7 +3016,7 @@ class SecureTerminal(_RenderedTextView):
         """A lightweight, STABLE snapshot of the VISIBLE pyte grid plus the scalar VT state a
         state dump reads. A shallow copy of each row (cells are immutable and replaced on write,
         never mutated in place -- keeping the defaultdict so a sparse column still yields a default
-        cell) and copies of the mutable `mode`/`tabstops` sets; every other field is immutable, so a
+        cell) and copies of the mutable `mode`/`tabstops`; every other field is immutable, so a
         reference is stable. Two readers: the frozen badge render (buffer/lines/columns only) and
         `_collect_state`, which serves this as the coherent LAST-PAINTED frame for a dump taken
         while a selection defers the live render. Exposes the same attribute surface
@@ -2981,7 +3030,7 @@ class SecureTerminal(_RenderedTextView):
             cursor=types.SimpleNamespace(x=cur.x, y=cur.y, hidden=cur.hidden, attrs=cur.attrs),
             mode=set(screen.mode), margins=screen.margins, charset=screen.charset,
             g0_charset=screen.g0_charset, g1_charset=screen.g1_charset,
-            tabstops=set(screen.tabstops), default_char=screen.default_char)
+            tabstops=copy.deepcopy(screen.tabstops), default_char=screen.default_char)
 
     def _repaint_frozen(self):
         """Re-render the FROZEN frame after a setting change while frozen -- and NEVER blank the
@@ -3804,21 +3853,6 @@ class SecureTerminal(_RenderedTextView):
             # review bar opening then closing) never destroys the output above the prompt.
             # The method itself no-ops the preservation for a program-managed canvas.
             self._screen.resize_preserving_scrollback(rows, cols)
-        # pyte.Screen.resize() does NOT clamp the cursor on a shrink, so a subsequent
-        # \r-only redraw (an ordinary status/spinner) would write to a now-out-of-range
-        # row that render skips -- then reappears verbatim when the window grows back
-        # (a display-integrity/spoofing bug). Clamp it into the new grid, as the render
-        # paths (_grid_signatures, _place_grid_cursor) already do for their reads.
-        self._screen.cursor.y = min(self._screen.cursor.y, rows - 1)
-        # Clamp cursor.x ONLY when it lands BEYOND the new width (x > cols): a cursor left past
-        # the new grid by a wider->narrower resize drops to the last real column (cols - 1). A
-        # cursor AT the boundary (x == cols) is pyte's pending-autowrap state -- a line filled
-        # exactly to the last column, which pyte.Screen.resize never changes -- and is LEFT
-        # as-is so the next byte WRAPS instead of overwriting. This covers both a height-only
-        # resize (cols unchanged, x possibly == cols) and a width shrink to exactly the filled
-        # width; the old blanket clamp demoted that pending-wrap on every resize.
-        if self._screen.cursor.x > cols:
-            self._screen.cursor.x = cols - 1
         self._set_winsize(cols, rows)
 
     def _pyte_qcolor(self, color, default, bright=False):
@@ -3980,6 +4014,7 @@ class SecureTerminal(_RenderedTextView):
         # feeding the pyte model; clearing the selection (a click / keypress) re-arms a render
         # that catches up. This holds the view still during selection, as a real terminal does.
         if self._mouse_selecting or self.textCursor().hasSelection():
+            self._render_deferred = True
             return
         # If the user has scrolled up into the history to read it while output is
         # still arriving, do NOT yank the view back to the bottom on every frame
@@ -3997,6 +4032,7 @@ class SecureTerminal(_RenderedTextView):
         finally:
             self._programmatic_scroll = False
         self._render_deferred = False
+        self._rendered_early = False
         screen.unrendered_rows = 0
         self.viewport().update()
         # Retain a stable copy of the frame just painted. A dump taken while a later render is
@@ -4010,26 +4046,38 @@ class SecureTerminal(_RenderedTextView):
         foreground tab, a slow cadence for a hidden one (see _render_active)."""
         return 16 if self._render_active else self._HIDDEN_RENDER_MS
 
-    def _hidden_backlog(self, share=4):
+    def _hidden_backlog(self):
         """True when a hidden tab must render although nobody looks: enough rows scrolled
         into pyte's bounded history since the last render that later output could evict
         them before they reach the document, which may keep more rows than pyte does."""
         screen = self._screen
-        return screen is not None and screen.unrendered_rows >= screen.history.size // share
+        # The alternate screen has no scrollback; the primary was rendered on entry.
+        return (screen is not None and self._alt_saved is None
+                and screen.unrendered_rows >= screen.history.size // 4)
+
+    def _render_before_eviction(self, data):
+        """Render a hidden tab before feeding a read that could evict rows its document does
+        not have: a burst can outrun the slow cadence. Only once until the next regular
+        render, or a flooding hidden tab would starve the visible one. Also during a
+        synchronized update: its half-drawn frame shows less harm than lost output."""
+        screen = self._screen
+        if (screen is None or self._render_active or self._rendered_early
+                or self._alt_screen or self._alt_saved is not None
+                or not self._grid_mode()):
+            return
+        incoming = data.count(b'\n') + len(data) // screen.columns
+        if screen.unrendered_rows and screen.unrendered_rows + incoming > screen.history.size:
+            self._render_tui()
+            self._rendered_early = True
 
     def _schedule_render(self):
         """Output advanced the pyte model: arrange for the document to follow. A hidden tab
         only notes that it is behind (_render_deferred); set_render_active and
         _force_current_frame catch up. The backlog render stays on the slow cadence, so a
-        flooding hidden tab cannot starve the visible one -- unless waiting for it could
-        evict rows: one read adds up to about 2000."""
+        flooding hidden tab cannot starve the visible one."""
         if not self._render_active:
             self._render_deferred = True
             if not self._hidden_backlog():
-                return
-            if self._hidden_backlog(2):
-                self._render_timer.stop()
-                self._render_tui()
                 return
         if not self._render_timer.isActive():
             self._render_timer.start(self._render_interval())
@@ -4806,16 +4854,8 @@ class SecureTerminal(_RenderedTextView):
             if screen.saved_columns is not None:
                 # DECCOLM (?3h) widened the grid to 132 and stashed the prior width; the
                 # bare `mode` reassignment drops the bit but not the width, leaving the grid
-                # wider than the pty. Restore the pre-DECCOLM width (buffer preserved) BEFORE
-                # the tab stops, so they are spaced for the final width, not the stale 132.
+                # wider than the pty. Restore the pre-DECCOLM width (buffer preserved).
                 screen.resize(screen.lines, screen.saved_columns)
-                # pyte.Screen.resize() does NOT clamp the cursor on a shrink (see the same
-                # clamp in _sync_tui_size), so a cursor left past the restored width stays
-                # out of range and _place_grid_cursor pins the caret to the last column of
-                # the returning prompt -- a residual VT-state leak. Clamp it into the grid.
-                screen.cursor.y = min(screen.cursor.y, screen.lines - 1)
-                if screen.cursor.x > screen.columns:
-                    screen.cursor.x = screen.columns - 1
                 screen.saved_columns = None
             screen.reset_tabstops()
         self._mouse_modes = set()
@@ -5544,6 +5584,7 @@ class SecureTerminal(_RenderedTextView):
             k = _alt_partial_tail(feed)         # hold back ONLY a split-marker tail
             self._alt_feed_carry = feed[len(feed) - k:] if k else b''
             stream = feed[:len(feed) - k] if k else feed
+            self._render_before_eviction(stream)
             if self._feed_prompt_aware(stream):
                 # ONLY when this read hit the _ALT_TRANSITIONS_MAX cap: past the cap the
                 # snapshot machine STOPPED mutating while the flag's scan ran unbounded, so a
@@ -6731,8 +6772,9 @@ class SecureTerminal(_RenderedTextView):
         any amount. Everything that reads the document of a tab that may be hidden
         (toPlainText / transcript_text, search) calls this first."""
         self._flush_paint()
-        # A synchronized update is held as a unit: its half-drawn frame is never shown.
-        deferred = self._render_deferred and not self._sync_update
+        # A synchronized update is held as a unit, so its half-drawn frame is not shown --
+        # except by a hidden tab that was behind before it: its text can be any age.
+        deferred = self._render_deferred and not (self._sync_update and self._render_active)
         if self._grid_mode() and (deferred or self._render_timer.isActive()):
             self._render_timer.stop()
             self._render_tui()
