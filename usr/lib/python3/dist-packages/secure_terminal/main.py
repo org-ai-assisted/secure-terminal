@@ -18,7 +18,7 @@ import fcntl
 import argparse
 import json
 import tempfile
-from typing import TypeGuard
+from typing import TYPE_CHECKING, TypeGuard, cast
 
 from PyQt6.QtCore import (
     QTimer, Qt, QUrl, QRect, QRectF, QPoint, QSize, QByteArray, QObject, QEvent,
@@ -27,6 +27,7 @@ from PyQt6.QtGui import (
     QAction, QActionGroup, QKeySequence, QIcon, QColor, QPalette, QPixmap,
     QPainter, QPainterPath, QPen, QBrush, QFont, QFontDatabase, QFontMetrics,
     QDesktopServices, QCursor, QTextCharFormat, QTextCursor, QTextDocument,
+    QClipboard, QScreen, QWindow,
 )
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QTabWidget, QTabBar, QToolBar, QSpinBox, QLabel,
@@ -35,7 +36,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QPlainTextEdit, QButtonGroup, QFrame, QScrollArea,
     QComboBox, QCheckBox, QFormLayout, QMessageBox, QKeySequenceEdit,
     QTextEdit, QFontComboBox, QGroupBox, QToolButton, QSplitter,
-    QToolTip, QStyle, QStylePainter, QStyleOptionTab,
+    QToolTip, QStyle, QStylePainter, QStyleOptionTab, QStatusBar, QScrollBar, QMenuBar, QLayout,
 )
 
 from secure_terminal import settings, session, ipc, resource_isolation, crashdiag
@@ -405,12 +406,12 @@ class _ZoomDialog(QDialog):
 
     def showEvent(self, event):
         super().showEvent(event)
-        app = QApplication.instance()
+        app = cast('QApplication | None', QApplication.instance())
         if app is not None:
             app.installEventFilter(self)
 
     def hideEvent(self, event):
-        app = QApplication.instance()
+        app = cast('QApplication | None', QApplication.instance())
         if app is not None:
             app.removeEventFilter(self)
         super().hideEvent(event)
@@ -702,7 +703,7 @@ class InfoTip(QLabel):
         is _placement (testable in isolation)."""
         rect = at_rect if at_rect is not None \
             else QRect(widget.mapToGlobal(QPoint(0, 0)), widget.size())
-        screen = widget.screen() or QApplication.primaryScreen()
+        screen = cast(QScreen, widget.screen() or QApplication.primaryScreen())
         self.move(self._placement(rect, self.size(), screen.availableGeometry(), self._GAP))
 
     def _place_over_modal(self):
@@ -717,11 +718,11 @@ class InfoTip(QLabel):
         Falls back to the main-window parent when nothing is modal, resetting it after a
         dialog closes."""
         modal = QApplication.activeModalWidget()
-        anchor = modal if modal is not None else self.parentWidget()
+        anchor = cast(QWidget, modal if modal is not None else self.parentWidget())
         self.winId()                      # force the native window to exist (needs a handle)
-        target = anchor.window().windowHandle()
+        target = cast(QWidget, anchor.window()).windowHandle()
         if target is not None:            # the main window may be unshown in the fallback
-            self.windowHandle().setTransientParent(target)
+            cast(QWindow, self.windowHandle()).setTransientParent(target)
 
     def _check_pointer(self):
         pos = QCursor.pos()
@@ -1461,7 +1462,31 @@ def _valid_uid(value) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def _checkable_action(*args):
+    """QAction(*args), checkable."""
+    action = QAction(*args)
+    action.setCheckable(True)
+    return action
+
+
+class _ChipFrame(QFrame):
+    """A toolbar chip group."""
+
+    caption_label: QLabel
+
+
+class _TerminalTabs(QTabWidget):
+    """The tab widget; its bar is the SecureTabBar that MainWindow installs."""
+
+    if TYPE_CHECKING:  # pragma: no cover - never true at run time
+        def tabBar(self) -> SecureTabBar: ...
+
+
 class MainWindow(QMainWindow):
+    if TYPE_CHECKING:  # pragma: no cover - never true at run time
+        # Creates the bar on first use, so never None.
+        def statusBar(self) -> QStatusBar: ...
+
     def __init__(self, launch=None, cg_base=None, is_primary=True):
         super().__init__()
         self.setWindowTitle('secure-terminal')
@@ -1705,7 +1730,7 @@ class MainWindow(QMainWindow):
         self._tab_ids = {}
         self._next_tab_id = 0
 
-        self.tabs = QTabWidget(self)
+        self.tabs = _TerminalTabs(self)
         # Custom two-line, trust-tiered tab bar: line 1 (trusted, app-controlled)
         # over an optional line 2 quarantine band for the untrusted program-set OSC
         # title, plus the per-tab bell marker. Installed BEFORE configuring the bar.
@@ -1774,10 +1799,10 @@ class MainWindow(QMainWindow):
         self._apply_container_theme(self._default_theme)
         # render tooltips as interactive, zoom-aware popups (selectable + copyable)
         self._tip_filter = _ToolTipFilter(self)
-        app = QApplication.instance()
+        app = cast('QApplication | None', QApplication.instance())
         # Snapshot the desktop style + palette so the light theme restores them exactly.
         self._base_app_palette = app.palette() if app is not None else None
-        self._base_style_name = app.style().objectName() if app is not None else None
+        self._base_style_name = cast(QStyle, app.style()).objectName() if app is not None else None
         if app is not None:
             app.installEventFilter(self._tip_filter)
         self._apply_app_palette(self._default_theme)   # chrome (menus/toolbar) follows ST theme
@@ -3377,6 +3402,9 @@ class MainWindow(QMainWindow):
             other = self.tabs.widget(idx)
             if not isinstance(other, SecureTerminal):
                 continue                  # skip a not-yet-restored placeholder tab
+            cursor = other.textCursor()
+            cursor.clearSelection()       # rendering pauses while text is selected
+            other.setTextCursor(cursor)
             other._force_current_frame()  # a hidden tab's document trails its output
             cursor = other.textCursor()
             cursor.movePosition(QTextCursor.MoveOperation.End if backward
@@ -3421,7 +3449,7 @@ class MainWindow(QMainWindow):
         term = self.tabs.widget(index)
         menu = QMenu(self)
         menu.addAction('Rename...', lambda: self.rename_tab(self._tab_index(term)))
-        color_menu = menu.addMenu('Colour')
+        color_menu = cast(QMenu, menu.addMenu('Colour'))
         for name, value in self._TAB_COLOR_PRESETS:
             color_menu.addAction(
                 name, lambda v=value: self.set_tab_color(self._tab_index(term), QColor(v)))
@@ -3577,7 +3605,7 @@ class MainWindow(QMainWindow):
         can paint dark text on a dark ground. Matches the InfoTip card via _TIP_COLORS. A
         QToolTip-only rule at the app level does not disturb the per-widget stylesheets
         used elsewhere (nothing else sets an app-level stylesheet)."""
-        app = QApplication.instance()
+        app = cast('QApplication | None', QApplication.instance())
         if app is None:
             return
         # Idempotent + cheap on the hot path: this runs on every tab switch, but app-level
@@ -3660,7 +3688,7 @@ class MainWindow(QMainWindow):
         desktop style + palette, so the shipped default and the (light) competitor
         comparison shots are byte-for-byte unchanged. setStyle resets every widget
         palette, so the per-tab terminal theme is re-applied afterwards."""
-        app = QApplication.instance()
+        app = cast('QApplication | None', QApplication.instance())
         if app is None:                       # pragma: no cover -- defensive; the app always
             return                            #   has a QApplication when a window applies a theme
         if theme != 'dark':
@@ -3688,7 +3716,7 @@ class MainWindow(QMainWindow):
                 pal.setColor(QPalette.ColorGroup.Disabled, r, QColor('#6a7280'))
             app.setPalette(pal)
         for w in app.allWidgets():             # re-resolve cached palette(...) stylesheets
-            s = w.style()
+            s = cast(QStyle, w.style())
             s.unpolish(w)
             s.polish(w)
             w.update()
@@ -4237,7 +4265,7 @@ class MainWindow(QMainWindow):
         buttons = QHBoxLayout()
         buttons.addStretch(1)
         copy = QPushButton('Copy')
-        copy.clicked.connect(lambda: QApplication.clipboard().setText(detail))
+        copy.clicked.connect(lambda: cast(QClipboard, QApplication.clipboard()).setText(detail))
         buttons.addWidget(copy)
         close = QPushButton('Close')
         close.clicked.connect(dialog.accept)
@@ -4397,12 +4425,12 @@ class MainWindow(QMainWindow):
         untrusted text on it could phish. Show/Hide, New Tab, Quit."""
         from PyQt6.QtWidgets import QMenu
         menu = QMenu(self)
-        menu.addAction('Show / Hide window').triggered.connect(
+        cast(QAction, menu.addAction('Show / Hide window')).triggered.connect(
             self._toggle_window_visibility)
-        menu.addAction('New Tab').triggered.connect(
+        cast(QAction, menu.addAction('New Tab')).triggered.connect(
             lambda: (self._restore_window(), self.new_tab()))
         menu.addSeparator()
-        menu.addAction('Quit').triggered.connect(self._quit_from_tray)
+        cast(QAction, menu.addAction('Quit')).triggered.connect(self._quit_from_tray)
         return menu
 
     def _quit_from_tray(self):
@@ -4433,7 +4461,7 @@ class MainWindow(QMainWindow):
     def _window_state(self):
         """The current window geometry as a base64 string (Qt saveGeometry keeps
         the size AND the maximized/full-screen state), for the saved session."""
-        return bytes(self.saveGeometry().toBase64()).decode('ascii')
+        return self.saveGeometry().toBase64().data().decode('ascii')
 
     def _restore_window_geometry(self):
         """Reopen at the last session's window size + maximized state. A no-op when
@@ -4871,8 +4899,11 @@ class MainWindow(QMainWindow):
         copy_btn = QPushButton('&Copy path', dlg)
         # Copy does NOT close the dialog, so the confirmation is visible; the path is
         # a plain ASCII filesystem path (no untrusted bytes), safe to place verbatim.
-        copy_btn.clicked.connect(
-            lambda: (QApplication.clipboard().setText(path), copied.setText('Copied.')))
+
+        def _copy_path(_checked=False):
+            cast(QClipboard, QApplication.clipboard()).setText(path)
+            copied.setText('Copied.')
+        copy_btn.clicked.connect(_copy_path)
         close_btn = QPushButton('Close', dlg)
         close_btn.clicked.connect(dlg.accept)
         row.addWidget(copy_btn)
@@ -5103,9 +5134,9 @@ class MainWindow(QMainWindow):
 
     # -- chrome ---------------------------------------------------------------
     def _build_menu(self):
-        bar = self.menuBar()
+        bar = cast(QMenuBar, self.menuBar())
 
-        file_menu = bar.addMenu('&File')
+        file_menu = cast(QMenu, bar.addMenu('&File'))
         self.act_new = QAction(
             QIcon.fromTheme('tab-new', _letter_icon('+', '#5a5a5a')),
             'New &Tab', self)
@@ -5246,9 +5277,9 @@ class MainWindow(QMainWindow):
         self.act_terminate.triggered.connect(self.terminate_foreground)
         file_menu.addAction(self.act_terminate)
 
-        self.act_freeze = QAction(
+        self.act_freeze = _checkable_action(
             QIcon.fromTheme('media-playback-pause', _letter_icon('P', '#1f8a54')),
-            '&Freeze view', self, checkable=True)
+            '&Freeze view', self)
         self._bind(self.act_freeze, 'freeze', 'Ctrl+Shift+B')
         self.act_freeze.setToolTip(
             'FREEZE the live view on the current frame so you can read it (or dump it) while the '
@@ -5260,8 +5291,7 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self.act_freeze)
 
         file_menu.addSeparator()
-        self.act_persist = QAction('Restore session &on start', self,
-                                   checkable=True)
+        self.act_persist = _checkable_action('Restore session &on start', self)
         self.act_persist.setChecked(self._persist_session)
         self.act_persist.setToolTip(
             'Save the open tabs and their scrollback on exit and restore them '
@@ -5270,8 +5300,8 @@ class MainWindow(QMainWindow):
         self.act_persist.toggled.connect(self.set_persist_session)
         file_menu.addAction(self.act_persist)
 
-        self.act_confirm_close = QAction('Co&nfirm close if a program is running',
-                                         self, checkable=True)
+        self.act_confirm_close = _checkable_action('Co&nfirm close if a program is running',
+                                         self)
         self.act_confirm_close.setChecked(self._confirm_close)
         self.act_confirm_close.setToolTip(
             'Ask before closing a tab -- or the whole window -- while a program '
@@ -5290,7 +5320,7 @@ class MainWindow(QMainWindow):
         act_quit.triggered.connect(self.close)
         file_menu.addAction(act_quit)
 
-        edit_menu = bar.addMenu('&Edit')
+        edit_menu = cast(QMenu, bar.addMenu('&Edit'))
         self.act_copy = QAction(
             QIcon.fromTheme('edit-copy', _letter_icon('C', '#5a5a5a')),
             '&Copy', self)
@@ -5318,7 +5348,7 @@ class MainWindow(QMainWindow):
         self.act_find.triggered.connect(self.show_find)
         edit_menu.addAction(self.act_find)
 
-        view_menu = bar.addMenu('&View')
+        view_menu = cast(QMenu, bar.addMenu('&View'))
         self.act_zin = QAction(QIcon.fromTheme('zoom-in'), 'Zoom &In', self)
         self._bind(self.act_zin, 'zoom_in', QKeySequence.StandardKey.ZoomIn)
         self.act_zin.triggered.connect(self.zoom_in)
@@ -5336,8 +5366,8 @@ class MainWindow(QMainWindow):
         view_menu.addAction(self.act_zreset)
 
         view_menu.addSeparator()
-        self.act_full = QAction(QIcon.fromTheme('view-fullscreen'),
-                                '&Full Screen', self, checkable=True)
+        self.act_full = _checkable_action(QIcon.fromTheme('view-fullscreen'),
+                                '&Full Screen', self)
         self._bind(self.act_full, 'fullscreen', 'Ctrl+Shift+M')
         self.act_full.triggered.connect(self.toggle_fullscreen)
         view_menu.addAction(self.act_full)
@@ -5352,7 +5382,7 @@ class MainWindow(QMainWindow):
         group = QActionGroup(self)
         group.setExclusive(True)
         for label, key in THEME_LABELS:
-            act = QAction(label, self, checkable=True)
+            act = _checkable_action(label, self)
             act.setChecked(key == self._default_theme)
             act.triggered.connect(lambda _checked, k=key: self.set_theme(k))
             group.addAction(act)
@@ -5393,7 +5423,7 @@ class MainWindow(QMainWindow):
              'safe mode: you have to NOTICE the colour. The invisible, bidi and '
              'control classes are neutralized to a box either way.'),
         ):
-            act = QAction(_dot_icon(colour), label, self, checkable=True)
+            act = _checkable_action(_dot_icon(colour), label, self)
             act.setToolTip(tip)
             act.triggered.connect(lambda _checked, k=key: self.set_mode(k))
             self._mode_group.addAction(act)
@@ -5404,8 +5434,8 @@ class MainWindow(QMainWindow):
         self.act_detail = self._mode_actions['detail']
         self.act_show = self._mode_actions['show']
 
-        self.act_tui_autobox_notice = QAction(
-            '&Notify on freeze', self, checkable=True)
+        self.act_tui_autobox_notice = _checkable_action(
+            '&Notify on freeze', self)
         self.act_tui_autobox_notice.setChecked(self._tui_autobox_notice)
         self.act_tui_autobox_notice.setToolTip(
             'Show a dismissible banner when a tab FREEZES the live view -- either you froze it, '
@@ -5421,9 +5451,9 @@ class MainWindow(QMainWindow):
             '(dotted zero, distinct 1/l/I) and ships no ligatures, which could '
             'otherwise hide characters.')
 
-        self.act_colors = QAction(
+        self.act_colors = _checkable_action(
             _toggle_icon('format-text-color', 'C', '#0969da'),
-            '&Colors', self, checkable=True)
+            '&Colors', self)
         self.act_colors.setChecked(self._default_colors)
         self.act_colors.setToolTip(
             'Render safe ANSI colour (16-, 256- and 24-bit truecolor SGR) in the current '
@@ -5436,7 +5466,7 @@ class MainWindow(QMainWindow):
         # Line editing is a 3-level combo in Global settings (no per-tab chrome control):
         # no hidden QAction state-holder, unlike colors/tui/mode which have toolbar chips.
 
-        self.act_markings = QAction('Colored &markings', self, checkable=True)
+        self.act_markings = _checkable_action('Colored &markings', self)
         self.act_markings.setChecked(self._default_markings)
         self.act_markings.setToolTip(
             'Colour each neutralized or revealed character -- the box placeholder '
@@ -5448,8 +5478,7 @@ class MainWindow(QMainWindow):
             'keeps it readable, so it cannot be hidden. On by default; independent '
             'of the ANSI Colors setting.')
 
-        self.act_auto_tab_colors = QAction('&Automatic tab colours', self,
-                                           checkable=True)
+        self.act_auto_tab_colors = _checkable_action('&Automatic tab colours', self)
         self.act_auto_tab_colors.setChecked(self._auto_tab_colors)
         self.act_auto_tab_colors.setToolTip(
             'Give each new tab a colour that differs from its neighbour, so tabs '
@@ -5459,14 +5488,14 @@ class MainWindow(QMainWindow):
         # Window-global (not per-tab): lives in Global settings, not this menu. The
         # action is kept as the state-holder set_auto_tab_colors ticks.
 
-        self.act_osc_notice = QAction('&All OSC notices', self, checkable=True)
+        self.act_osc_notice = _checkable_action('&All OSC notices', self)
         self.act_osc_notice.setChecked(self._osc_notice)
         self.act_osc_notice.setToolTip(
             'Show a dismissible banner (at most once per TYPE per tab) when a '
             'program uses an OSC escape secure-terminal neutralized. On by '
             'default. Untick a specific type below to mute just that one.')
         for key, label, codes, _d, _r, _h in OSC_FEATURES:
-            act = QAction(label + '  (OSC ' + codes + ')', self, checkable=True)
+            act = _checkable_action(label + '  (OSC ' + codes + ')', self)
             act.setChecked(key not in self._osc_notice_off)   # ticked == notify
             act.setToolTip('Notify when untrusted output uses this OSC escape.')
             self._osc_notice_actions[key] = act
@@ -5477,12 +5506,12 @@ class MainWindow(QMainWindow):
         # security lamp by its risk class. Kept next to "Notify on OSC use" -- both
         # govern the same OSC escapes.
         for key, label, codes, _dflt, risk, hint in OSC_FEATURES:
-            act = QAction(label + '  (OSC ' + codes + ')', self, checkable=True)
+            act = _checkable_action(label + '  (OSC ' + codes + ')', self)
             act.setChecked(self._osc_defaults.get(key, False))
             act.setToolTip(hint + _RISK_TAG[risk])
             self._osc_actions[key] = act
-        self.act_clip_read_always = QAction(
-            'Always allow clipboard READ (all tabs, no prompt)', self, checkable=True)
+        self.act_clip_read_always = _checkable_action(
+            'Always allow clipboard READ (all tabs, no prompt)', self)
         self.act_clip_read_always.setChecked(self._osc_clipboard_read_always)
         self.act_clip_read_always.setToolTip(
             'Auto-answer OSC 52 clipboard-read requests in every tab WITHOUT the '
@@ -5513,7 +5542,7 @@ class MainWindow(QMainWindow):
              'on the tab, a brief pulse), cleared when you focus the tab. On by '
              'default, the least-intrusive channel -- no sound, no window flash.'),
         ):
-            act = QAction(label, self, checkable=True)
+            act = _checkable_action(label, self)
             act.setToolTip(tip)
             act.setChecked(channel in self._default_bell)
             self._bell_actions[channel] = act
@@ -5529,13 +5558,13 @@ class MainWindow(QMainWindow):
         self.act_bell_sound_clear.setToolTip(
             'Clear the chosen sound file so the audible bell is the plain system beep.')
 
-        self.act_tui = QAction(_toggle_icon('utilities-terminal', 'T', MODE_NEUTRAL),
-                               'TUI mo&de', self, checkable=True)
+        self.act_tui = _checkable_action(_toggle_icon('utilities-terminal', 'T', MODE_NEUTRAL),
+                               'TUI mo&de', self)
         self.act_tui.setChecked(self._default_tui)
         self.act_tui.setToolTip(TUI_TOOLTIP)
         self.act_tui.toggled.connect(self.set_tui)
 
-        self.act_systray = QAction('S&ystem tray icon', self, checkable=True)
+        self.act_systray = _checkable_action('S&ystem tray icon', self)
         self.act_systray.setChecked(self._systray)
         self.act_systray.setToolTip(
             'Show a system-tray icon with a few fixed actions (Show/Hide window, '
@@ -5552,15 +5581,14 @@ class MainWindow(QMainWindow):
         # Clipboard sanitizer: discover + control the in-process background watcher
         # from the terminal. Repopulated on show so "Run in the background" reflects
         # whether the watcher is actually running.
-        clip_menu = view_menu.addMenu('Clipboard sanitizer')
+        clip_menu = cast(QMenu, view_menu.addMenu('Clipboard sanitizer'))
         clip_menu.aboutToShow.connect(lambda: self._refresh_clipboard_menu(clip_menu))
         self._refresh_clipboard_menu(clip_menu)   # populate once so it is never empty
 
         # act_title stays as a compatibility action (the combined title+notify
         # toggle used by the settings dialog / session), but is NOT shown in the
         # menu: the granular OSC submenu supersedes it.
-        self.act_title = QAction('Allow program title / notifications', self,
-                                 checkable=True)
+        self.act_title = _checkable_action('Allow program title / notifications', self)
         self.act_title.setChecked(self._default_allow_title)
         self.act_title.toggled.connect(self.set_allow_title)
 
@@ -5568,7 +5596,7 @@ class MainWindow(QMainWindow):
         sb_group.setExclusive(True)
         self._scrollback_actions = {}
         for label, lines in SCROLLBACK_CHOICES:
-            act = QAction(label, self, checkable=True)
+            act = _checkable_action(label, self)
             act.setChecked(lines == self._scrollback)
             act.triggered.connect(lambda _checked, n=lines: self.set_scrollback(n))
             sb_group.addAction(act)
@@ -5578,7 +5606,7 @@ class MainWindow(QMainWindow):
         pd_group.setExclusive(True)
         self._paste_delay_actions = {}
         for label, secs in PASTE_DELAY_CHOICES:
-            act = QAction(label, self, checkable=True)
+            act = _checkable_action(label, self)
             act.setChecked(secs == self._paste_delay)
             act.triggered.connect(lambda _checked, n=secs: self.set_paste_delay(n))
             pd_group.addAction(act)
@@ -5598,7 +5626,7 @@ class MainWindow(QMainWindow):
              'Never prompt. The paste is still sanitized (escapes and hidden '
              'bytes removed) before it reaches the shell.'),
         ):
-            act = QAction(label, self, checkable=True)
+            act = _checkable_action(label, self)
             act.setToolTip(tip)
             act.setChecked(key == self._paste_warn)
             pw_group.addAction(act)
@@ -5617,13 +5645,13 @@ class MainWindow(QMainWindow):
              'Never prompt on copy. The displayed text is copied as-is (already '
              'sanitized: hidden characters are shown as boxes).'),
         ):
-            act = QAction(label, self, checkable=True)
+            act = _checkable_action(label, self)
             act.setToolTip(tip)
             act.setChecked(key == self._copy_warn)
             cw_group.addAction(act)
             self._copy_warn_actions[key] = act
 
-        tabs_menu = bar.addMenu('Ta&bs')
+        tabs_menu = cast(QMenu, bar.addMenu('Ta&bs'))
         act_next_tab = QAction('&Next Tab', self)
         act_next_tab.triggered.connect(lambda: self._on_tab_step(1))
         tabs_menu.addAction(act_next_tab)
@@ -5644,7 +5672,7 @@ class MainWindow(QMainWindow):
             act.triggered.connect(lambda _c=False, i=_n - 1: self._goto_tab(i))
             tabs_menu.addAction(act)
 
-        settings_menu = bar.addMenu('&Settings')
+        settings_menu = cast(QMenu, bar.addMenu('&Settings'))
         act_global = QAction('&Global Settings...', self)
         act_global.setToolTip(
             'Set the defaults for every tab in one place; changes apply to all '
@@ -5667,7 +5695,7 @@ class MainWindow(QMainWindow):
         act_locations.triggered.connect(self.show_locations)
         settings_menu.addAction(act_locations)
 
-        help_menu = bar.addMenu('&Help')
+        help_menu = cast(QMenu, bar.addMenu('&Help'))
         act_keys = QAction(QIcon.fromTheme('preferences-desktop-keyboard'),
                            '&Keyboard Shortcuts...', self)
         act_keys.setToolTip('List every window shortcut and rebind it.')
@@ -6617,7 +6645,7 @@ class MainWindow(QMainWindow):
             # so when the height cap engages the vbar and Qt steals its width from the
             # viewport, the content still fits at its natural width -- no horizontal bar
             # unless the screen is too narrow.
-            _sb = scroll.verticalScrollBar().sizeHint().width()
+            _sb = cast(QScrollBar, scroll.verticalScrollBar()).sizeHint().width()
             _need_w = (_chint.width() + _m.left() + _m.right()
                        + 2 * scroll.frameWidth() + _sb + 4)
             dialog.resize(min(_avail.width(), max(dialog.width(), _need_w)),
@@ -6819,7 +6847,7 @@ class MainWindow(QMainWindow):
     )
 
     def _chip_group(self, caption, specs, on_select):
-        frame = QFrame(self)
+        frame = _ChipFrame(self)
         frame.setObjectName('chip')
         row = QHBoxLayout(frame)
         row.setContentsMargins(1, 0, 2, 0)
@@ -6966,7 +6994,7 @@ class MainWindow(QMainWindow):
         self.tui_dot.setStyleSheet(
             'background-color:%s; border-radius:7px;' % MODE_NEUTRAL)
         self.tui_dot.setToolTip(TUI_TOOLTIP)
-        self.tui_dot_action = bar.addWidget(self.tui_dot)
+        self.tui_dot_action = cast(QAction, bar.addWidget(self.tui_dot))
         self.tui_dot_action.setVisible(False)
         bar.addSeparator()
 
@@ -7009,7 +7037,7 @@ class MainWindow(QMainWindow):
         self._toolbar_tiers = []
         for _tier in ('full', 'labeled', 'icons'):
             self._set_toolbar_tier(_tier)
-            bar.layout().activate()
+            cast(QLayout, bar.layout()).activate()
             self._toolbar_tiers.append((_tier, bar.sizeHint().width()))
         self._toolbar_full_width = self._toolbar_tiers[0][1]
         self.tui_dot_action.setVisible(_dot_visible)
@@ -7159,7 +7187,7 @@ class MainWindow(QMainWindow):
             grid.addWidget(field, row, 1)
             copy = QPushButton('Copy')
             copy.clicked.connect(
-                lambda _checked, p=path: QApplication.clipboard().setText(p))
+                lambda _checked, p=path: cast(QClipboard, QApplication.clipboard()).setText(p))
             grid.addWidget(copy, row, 2)
             open_button = QPushButton('Open')
             open_button.clicked.connect(
@@ -8163,7 +8191,7 @@ def main(cg_base=None):
             if isinstance(widget, MainWindow):
                 for i in range(widget.tabs.count()):
                     try:
-                        widget.tabs.widget(i).shutdown()
+                        cast(SecureTerminal, widget.tabs.widget(i)).shutdown()
                     except Exception:      # pylint: disable=broad-except
                         pass               # best-effort teardown; never block quit
     app.aboutToQuit.connect(_shutdown_all_tabs)

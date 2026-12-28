@@ -84,12 +84,14 @@ import shlex
 import types
 import unicodedata
 import inspect
-from typing import Any, NamedTuple
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import pyte
 import pyte.charsets
 import pyte.graphics
 import pyte.modes
+import pyte.screens
 # pyte's own hard dependency, so no new package: it is what pyte's draw() uses to
 # decide a character's cell width, and _SafeHistoryScreen.draw has to agree with
 # that decision to know which characters pyte would silently drop.
@@ -98,6 +100,10 @@ from wcwidth import wcwidth
 # Per base cell; Unicode UAX #15 stream-safe format allows at most 30
 # combining marks, so any conformant text stays untouched.
 _TUI_COMBINE_CAP = 32
+
+# Wider than any real grid; bounds the set of default tab stops.
+_TAB_STOP_LIMIT = 4096
+
 
 class _SafeHistoryScreen(pyte.HistoryScreen):
     """pyte's stream dispatches a private ("?"-prefixed) CSI by calling the mapped
@@ -123,6 +129,7 @@ class _SafeHistoryScreen(pyte.HistoryScreen):
     # read. Annotation only (no value) -- pyte's __init__ still sets the instance values.
     lines: int
     columns: int
+    tabstops: set[int]
 
     # Rows pushed into history.top since the last render. A hidden tab is not rendered, so
     # this tells how close its unrendered rows are to being evicted (see _schedule_render).
@@ -268,17 +275,42 @@ class _SafeHistoryScreen(pyte.HistoryScreen):
         else:
             super().set_margins(top, bottom)
 
-    def resize(self, lines=None, columns=None):
-        old_columns = self.columns
-        super().resize(lines, columns)
-        self._fit_tabstops(old_columns)
+    @contextmanager
+    def _explicit_margins(self):
+        # With origin mode on, pyte reads margins.top without checking that a region is set:
+        # the AttributeError would drop the rest of the PTY chunk.
+        implicit = self.margins is None
+        if implicit:
+            self.margins = pyte.screens.Margins(0, self.lines - 1)
+        try:
+            yield
+        finally:
+            if implicit:
+                self.margins = None
 
-    def _fit_tabstops(self, old_columns):
-        # pyte leaves the tab stops alone on a resize: a stop past a narrowed grid moves the
-        # cursor off screen, where text vanishes, and a widened grid has no stops in its new
-        # columns, so a tab there jumps to the last one.
-        self.tabstops = ({stop for stop in self.tabstops if stop < self.columns}
-                         | {stop for stop in range(8, self.columns, 8) if stop >= old_columns})
+    def cursor_to_line(self, line=None, *_extra, **_kwargs):
+        with self._explicit_margins():
+            super().cursor_to_line(line)
+
+    def report_device_status(self, mode=0, *_extra, private=False, **_kwargs):
+        if private:
+            return
+        with self._explicit_margins():
+            super().report_device_status(mode)
+
+    def reset(self):
+        super().reset()
+        self.reset_tabstops()
+
+    def reset_tabstops(self):
+        # Kept independent of the grid width, as in xterm: a resize neither loses a stop nor
+        # brings a cleared one back. tab() clamps to the grid.
+        self.tabstops = set(range(8, _TAB_STOP_LIMIT, 8))
+
+    def tab(self, *_extra, **_kwargs):
+        last = self.columns - 1
+        self.cursor.x = min(min((stop for stop in self.tabstops if stop > self.cursor.x),
+                                default=last), last)
 
     def resize_preserving_scrollback(self, lines, columns):
         """Resize the PRIMARY screen the way real terminals do a HEIGHT SHRINK, instead of
@@ -306,6 +338,7 @@ class _SafeHistoryScreen(pyte.HistoryScreen):
             scroll_off = max(0, (self.cursor.y + 1) - lines)
             for y in range(scroll_off):
                 self.history.top.append(self.buffer[y])
+            self.unrendered_rows += scroll_off
             # Shift the kept rows up by scroll_off; the membership test avoids materialising a
             # phantom blank for a never-written (sparse) source row.
             kept = {y: self.buffer[y + scroll_off]
@@ -320,7 +353,6 @@ class _SafeHistoryScreen(pyte.HistoryScreen):
             self.lines, self.columns = lines, columns
             self.dirty.update(range(lines))
             self.set_margins()
-            self._fit_tabstops(old_columns)
         else:
             self.resize(lines, columns)
 
@@ -704,10 +736,10 @@ from PyQt6.QtCore import (QSocketNotifier, Qt, QTimer, pyqtSignal, QEvent,
 from PyQt6.QtGui import (QFont, QTextCursor, QColor, QPalette, QTextCharFormat,
                          QTextFormat, QGuiApplication, QSyntaxHighlighter,
                          QTextBlockUserData, QPainter, QPen, QClipboard,
-                         QFontMetricsF, QTextLayout)
+                         QFontMetricsF, QTextLayout, QStyleHints, QTextDocument)
 from PyQt6.QtWidgets import (QPlainTextEdit, QToolTip, QDialog, QVBoxLayout,
                              QHBoxLayout, QLabel, QPushButton, QApplication,
-                             QWidget)
+                             QWidget, QMenu, QScrollBar)
 
 # The pure, Qt-free sanitization core (also tested directly by dist-ai). Names
 # are re-exported here so terminal.py stays the single import point for the rest
@@ -826,6 +858,16 @@ def _blk_flags(block):
     unset block would spuriously match every bit -- floor to 0 first."""
     st = block.userState()
     return st if st > 0 else 0
+
+
+def _clipboard():
+    """The clipboard: None in PyQt's types only for a process without a QApplication."""
+    return cast(QClipboard, QGuiApplication.clipboard())
+
+
+def _style_hints():
+    """The style hints: never None once a QApplication exists."""
+    return cast(QStyleHints, QApplication.styleHints())
 
 
 class _RowRuns(NamedTuple):
@@ -1445,6 +1487,15 @@ class _RenderedTextView(QPlainTextEdit):
     OSC / live output; RevealedEditor adds the editable model. Rendering lives here ONCE
     so the two surfaces cannot drift."""
 
+    if TYPE_CHECKING:  # pragma: no cover - never true at run time
+        # PyQt types these as possibly None; a text view always has all four.
+        def document(self) -> QTextDocument: ...
+        def viewport(self) -> QWidget: ...
+        def verticalScrollBar(self) -> QScrollBar: ...
+        def horizontalScrollBar(self) -> QScrollBar: ...
+        _mode: str                               # both from the subclass
+        def _grid_mode(self) -> bool: ...
+
     def _setup_rendered_view(self):
         """Establish the shared render state + child widgets for a fresh view. Called by a
         subclass that does NOT set them up inline (RevealedEditor); SecureTerminal builds
@@ -1490,10 +1541,7 @@ class _RenderedTextView(QPlainTextEdit):
         font.setStyleHint(QFont.StyleHint.Monospace)
         font.setFixedPitch(True)
         for _tag in ('liga', 'clig', 'calt', 'dlig'):
-            try:
-                font.setFeature(_tag, 0)
-            except (AttributeError, TypeError, ValueError):
-                pass                 # per-feature control needs Qt >= 6.7; skip
+            font.setFeature(QFont.Tag(_tag), 0)
         font.setPointSize(size)
         self.setFont(font)
         # The glyph size drives the gutter width; re-reserve + reposition it (both
@@ -1895,7 +1943,7 @@ class _RenderedTextView(QPlainTextEdit):
         once output settles. No blink when unfocused, in shot mode, or when the
         system cursor-flash time is 0 (blinking disabled)."""
         self._cursor_on = True
-        flash = QApplication.styleHints().cursorFlashTime()
+        flash = _style_hints().cursorFlashTime()
         if (self.hasFocus() and flash > 0 and not self._shot
                 and not self._solid_cursor):     # solid mode: always-on, never blink
             self._blink_timer.start(max(1, flash // 2))
@@ -2281,6 +2329,7 @@ class SecureTerminal(_RenderedTextView):
         # showing spurious trailing lines after a file with no final newline.
         # Updated by _set_winsize; falls back to _MAX_LINE until first sized.
         self._cols = 0
+        self.launch_command = None        # set by the window that launched a command here
         # Rows we report to the child (winsize height). Kept so a mouse report can
         # clamp its row to the child's actual screen, symmetric with _cols -- a click
         # in the sub-row strip below the last row must not name a row past the grid.
@@ -3504,7 +3553,7 @@ class SecureTerminal(_RenderedTextView):
         if now - self._last_bell < 0.2:
             return
         self._last_bell = now
-        app = QApplication.instance()
+        app = cast('QApplication | None', QApplication.instance())
         if app is None:  # pragma: no cover - a running widget always has a QApplication
             return
         if 'audible' in self._bell_channels:
@@ -3883,10 +3932,10 @@ class SecureTerminal(_RenderedTextView):
                         run_text += badge
                     else:
                         if run_text:
-                            cur.insertText(run_text, run_fmt)
+                            cur.insertText(run_text, cast(QTextCharFormat, run_fmt))
                         run_text, run_fmt = badge, fmt
                 if run_text:
-                    cur.insertText(run_text, run_fmt)
+                    cur.insertText(run_text, cast(QTextCharFormat, run_fmt))
                     run_text, run_fmt = '', None
                 if y != screen.lines - 1:
                     cur.insertBlock()
@@ -3961,21 +4010,26 @@ class SecureTerminal(_RenderedTextView):
         foreground tab, a slow cadence for a hidden one (see _render_active)."""
         return 16 if self._render_active else self._HIDDEN_RENDER_MS
 
-    def _hidden_backlog(self):
+    def _hidden_backlog(self, share=4):
         """True when a hidden tab must render although nobody looks: enough rows scrolled
         into pyte's bounded history since the last render that later output could evict
         them before they reach the document, which may keep more rows than pyte does."""
         screen = self._screen
-        return screen is not None and screen.unrendered_rows >= screen.history.size // 4
+        return screen is not None and screen.unrendered_rows >= screen.history.size // share
 
     def _schedule_render(self):
         """Output advanced the pyte model: arrange for the document to follow. A hidden tab
         only notes that it is behind (_render_deferred); set_render_active and
         _force_current_frame catch up. The backlog render stays on the slow cadence, so a
-        flooding hidden tab cannot starve the visible one."""
+        flooding hidden tab cannot starve the visible one -- unless waiting for it could
+        evict rows: one read adds up to about 2000."""
         if not self._render_active:
             self._render_deferred = True
             if not self._hidden_backlog():
+                return
+            if self._hidden_backlog(2):
+                self._render_timer.stop()
+                self._render_tui()
                 return
         if not self._render_timer.isActive():
             self._render_timer.start(self._render_interval())
@@ -4231,7 +4285,7 @@ class SecureTerminal(_RenderedTextView):
             flagged = whitespace_anomaly_cols(scan, flag_trailing=False, flag_leading=False)
         else:
             flagged = ()
-        runs = []
+        runs: list = []
         run_text = ''
         run_fmt = None
         for x in range(columns):
@@ -4763,7 +4817,7 @@ class SecureTerminal(_RenderedTextView):
                 if screen.cursor.x > screen.columns:
                     screen.cursor.x = screen.columns - 1
                 screen.saved_columns = None
-            screen.tabstops = set(range(8, screen.columns, 8))   # pyte's power-up default
+            screen.reset_tabstops()
         self._mouse_modes = set()
         self.setMouseTracking(False)
         self._mouse_report_btns = set()
@@ -5291,7 +5345,7 @@ class SecureTerminal(_RenderedTextView):
         os.set_inheritable(fd, False)
         flags = fcntl.fcntl(fd, fcntl.F_GETFL)
         fcntl.fcntl(fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
-        self._notifier = QSocketNotifier(fd, QSocketNotifier.Type.Read, self)
+        self._notifier = QSocketNotifier(cast(Any, fd), QSocketNotifier.Type.Read, self)
         self._notifier.activated.connect(self._on_readable)
         if self._tui:
             if keep_screen and self._screen is not None:
@@ -7220,7 +7274,7 @@ class SecureTerminal(_RenderedTextView):
         slot, which bypasses the copy() override and would put a raw (Show-mode)
         selection straight on the clipboard. (Paste goes through insertFromMimeData,
         which IS virtual and already reviewed.)"""
-        menu = self.createStandardContextMenu(pos)
+        menu = cast(QMenu, self.createStandardContextMenu(pos))
         for act in menu.actions():
             if act.objectName() in ('edit-copy', 'edit-cut'):
                 try:
@@ -8283,7 +8337,7 @@ class SecureTerminal(_RenderedTextView):
                         'never the raw character.' % esc)
 
         def _copy_escape(_checked=False, button=copy, text=esc):
-            QGuiApplication.clipboard().setText(text)
+            _clipboard().setText(text)
             button.setText('Copied ' + text)        # confirm it happened
         copy.clicked.connect(_copy_escape)
         close = QPushButton('Close', dlg)
@@ -8455,7 +8509,7 @@ class SecureTerminal(_RenderedTextView):
         createMimeDataFromSelection), which a bare setTextCursor does NOT do -- so a
         middle-click paste of a word/line select works, as it does after Qt's own
         double-click. No-op where there is no PRIMARY selection (Wayland/macOS)."""
-        clip = QGuiApplication.clipboard()
+        clip = _clipboard()
         if clip.supportsSelection():
             clip.setMimeData(self.createMimeDataFromSelection(),
                              QClipboard.Mode.Selection)
@@ -8470,7 +8524,7 @@ class SecureTerminal(_RenderedTextView):
         double/triple-click select. Owning it makes the paste deterministic across
         platforms and independent of that internal state. No-op where there is no
         PRIMARY buffer (Wayland/macOS fall back to Shift+Insert / Ctrl+V)."""
-        clip = QGuiApplication.clipboard()
+        clip = _clipboard()
         if not clip.supportsSelection():
             return
         md = clip.mimeData(QClipboard.Mode.Selection)
@@ -8515,7 +8569,7 @@ class SecureTerminal(_RenderedTextView):
         only single vs double, so a triple-click needs this. A click counts as consecutive
         when it lands within the double-click interval AND near the previous click."""
         now = time.monotonic()
-        interval = QApplication.styleHints().mouseDoubleClickInterval() / 1000.0
+        interval = _style_hints().mouseDoubleClickInterval() / 1000.0
         near = (self._last_click_pos is not None
                 and abs(point.x() - self._last_click_pos.x()) <= 4
                 and abs(point.y() - self._last_click_pos.y()) <= 4)
