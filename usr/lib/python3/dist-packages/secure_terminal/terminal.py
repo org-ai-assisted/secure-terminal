@@ -84,7 +84,7 @@ import shlex
 import types
 import unicodedata
 import inspect
-from typing import Any
+from typing import Any, NamedTuple
 
 import pyte
 import pyte.charsets
@@ -123,6 +123,15 @@ class _SafeHistoryScreen(pyte.HistoryScreen):
     # read. Annotation only (no value) -- pyte's __init__ still sets the instance values.
     lines: int
     columns: int
+
+    # Rows pushed into history.top since the last render. A hidden tab is not rendered, so
+    # this tells how close its unrendered rows are to being evicted (see _schedule_render).
+    unrendered_rows = 0
+
+    def index(self):
+        if self.cursor.y == (self.margins.bottom if self.margins else self.lines - 1):
+            self.unrendered_rows += 1
+        super().index()
 
     def select_graphic_rendition(self, *attrs, private=False, **kwargs):
         if private:
@@ -228,6 +237,49 @@ class _SafeHistoryScreen(pyte.HistoryScreen):
                 _wrapped_row.wrapped = True
         super().linefeed()
 
+    def delete_lines(self, count=None, *_extra, **_kwargs):
+        # pyte moves a row up only if it EXISTS in the sparse buffer, else it leaves the
+        # deleted row in place: text the program removed stays on screen. Rendering creates
+        # every row, so it shows only when nothing rendered in between (a hidden tab).
+        for y in range(self.lines):
+            self.buffer[y]                        # pylint: disable=pointless-statement
+        super().delete_lines(count)
+
+    def insert_characters(self, count=None, *_extra, **_kwargs):
+        # ICH discards what it shifts past the right edge. pyte keeps one such cell in the
+        # column after the last, from where a later delete_characters would bring it back.
+        super().insert_characters(count)
+        self.buffer[self.cursor.y].pop(self.columns, None)
+
+    def set_margins(self, top=None, bottom=None, *_extra, private=False, **_kwargs):
+        # DECSTBM: an omitted or zero parameter means the screen edge, so ESC[r resets the
+        # region. pyte keeps the PREVIOUS bottom instead, and stores a full-screen region as a
+        # region -- which also disables the scrollback-preserving shrink below. CSI ? r is
+        # XTRESTORE, not a region.
+        if private:
+            return
+        if top is None and bottom is None:
+            super().set_margins()                 # pyte's own reset: does not home the cursor
+            return
+        top, bottom = top or 1, bottom or self.lines
+        if top == 1 and bottom >= self.lines:
+            self.margins = None
+            self.cursor_position()
+        else:
+            super().set_margins(top, bottom)
+
+    def resize(self, lines=None, columns=None):
+        old_columns = self.columns
+        super().resize(lines, columns)
+        self._fit_tabstops(old_columns)
+
+    def _fit_tabstops(self, old_columns):
+        # pyte leaves the tab stops alone on a resize: a stop past a narrowed grid moves the
+        # cursor off screen, where text vanishes, and a widened grid has no stops in its new
+        # columns, so a tab there jumps to the last one.
+        self.tabstops = ({stop for stop in self.tabstops if stop < self.columns}
+                         | {stop for stop in range(8, self.columns, 8) if stop >= old_columns})
+
     def resize_preserving_scrollback(self, lines, columns):
         """Resize the PRIMARY screen the way real terminals do a HEIGHT SHRINK, instead of
         stock pyte Screen.resize (cursor to 0,0 + delete_lines from the top), which drops the
@@ -268,8 +320,9 @@ class _SafeHistoryScreen(pyte.HistoryScreen):
             self.lines, self.columns = lines, columns
             self.dirty.update(range(lines))
             self.set_margins()
+            self._fit_tabstops(old_columns)
         else:
-            super().resize(lines, columns)
+            self.resize(lines, columns)
 
     def draw(self, data):
         # New glyphs make any no-trailing-newline flag on the cursor row STALE (a
@@ -366,13 +419,16 @@ class _SafeHistoryScreen(pyte.HistoryScreen):
         non-purely-printable cell as the placeholder, so the character is marked rather than
         silently dropped."""
         row = self.buffer[self.cursor.y]
-        existing = row.get(self.cursor.x)
+        # With a wrap pending the cursor is one past the last column: mark the last cell, since
+        # a cell off the grid is never shown and the character would go unmarked.
+        x = min(self.cursor.x, self.columns - 1)
+        existing = row.get(x)
         if existing is not None:
             if len(existing.data) < _TUI_COMBINE_CAP:
-                row[self.cursor.x] = existing._replace(data=existing.data + ch)
+                row[x] = existing._replace(data=existing.data + ch)
                 self.dirty.add(self.cursor.y)
             return                       # merged (or at the cap): the cell is not re-occupied
-        row[self.cursor.x] = self.cursor.attrs._replace(data=ch)
+        row[x] = self.cursor.attrs._replace(data=ch)
         self.dirty.add(self.cursor.y)
         # A zero-width character never advances the cursor. Step past ONLY at the true
         # origin (0,0), where the lone mark is shown as a placeholder occupying that cell
@@ -446,6 +502,9 @@ class _SafeHistoryScreen(pyte.HistoryScreen):
         # private selective erase) collapses to a plain erase here, the same safe
         # choice erase_in_display documents for DECSED.
         super().erase_in_line(how)
+        # With a wrap pending the cursor is one past the last column, and pyte blanks up to
+        # and including the cursor.
+        self.buffer[self.cursor.y].pop(self.columns, None)
 
     def erase_in_display(self, how=0, *args, private=False, **kwargs):
         # Ignore an out-of-spec selector, same as erase_in_line: stock
@@ -767,6 +826,17 @@ def _blk_flags(block):
     unset block would spuriously match every bit -- floor to 0 first."""
     st = block.userState()
     return st if st > 0 else 0
+
+
+class _RowRuns(NamedTuple):
+    """One _row_sig_cache entry: a rendered row and everything its runs were built from.
+    `row` is held so its id(), the cache key, cannot be reused by another row."""
+    row: Any
+    cells: dict
+    default: Any
+    no_newline: bool
+    columns: int
+    runs: list
 
 
 class _GridRow(QTextBlockUserData):
@@ -2280,14 +2350,10 @@ class SecureTerminal(_RenderedTextView):
         # re-render -- a stale cell can never survive a format change.
         self._grid_row_ids = []
         self._grid_row_sig = []
-        # Cross-frame render cache: buffer row index -> the (text, format) runs
-        # that row rendered to last frame. _grid_row_runs is a per-cell Unicode
-        # classification pass; recomputing it for EVERY row every ~16ms frame is
-        # the dominant render cost, though a full-screen program (tmux, htop,
-        # claude) usually repaints only a handful of rows. pyte marks the changed
-        # rows in screen.dirty, so an unchanged row reuses its cached runs. Keyed
-        # by index (aligned 1:1 with pyte's dirty set) not by id(), so no object
-        # id-reuse can mask a changed row; cleared wherever the format caches are.
+        # Cross-frame render cache: id(pyte row) -> _RowRuns. _grid_row_runs is a per-cell
+        # Unicode classification pass, the dominant render cost, and most rows of a frame
+        # only moved (a scroll) or were rewritten with the same text. See _cached_row_runs;
+        # cleared wherever the format caches are.
         self._row_sig_cache = {}
         # Repaints each grid block's cached formats from its _GridRow on relayout
         # (a non-grid line-mode block carries none and is left as inserted).
@@ -2523,17 +2589,16 @@ class SecureTerminal(_RenderedTextView):
         self._sync_timer = QTimer(self)
         self._sync_timer.setSingleShot(True)
         self._sync_timer.timeout.connect(self._end_sync_update)
-        # Foreground-tab render gating. Only the visible tab coalesces its
-        # (expensive per-cell) grid/line repaint at interactive speed; a hidden
-        # tab still feeds its pyte model on EVERY read (screen state stays current
-        # for a correct repaint on switch), but the document rebuild is coalesced
-        # to a slow cadence, so N background TUIs cannot pin the one GIL-bound
-        # render thread and starve the foreground tab's echo. The window sets this
-        # per tab on switch (set_render_active); a tab becoming foreground repaints
-        # its latest frame at once. The hidden cadence stays well inside pyte's
-        # history depth, so a background tab keeps full scrollback.
+        # Foreground-tab render gating. Only the visible tab repaints. A hidden tab still
+        # feeds its pyte model on EVERY read, but rebuilding a document nobody sees would
+        # let N background TUIs pin the one GIL-bound render thread, so its grid render is
+        # deferred until something needs the document (see _schedule_render). Hidden CLI
+        # paints, which only append, are coalesced at _HIDDEN_RENDER_MS. The window sets
+        # this per tab on switch (set_render_active); a tab becoming foreground repaints
+        # its latest frame at once.
         self._render_active = True
         self._HIDDEN_RENDER_MS = 500
+        self._render_deferred = False     # hidden: the model is ahead of the document
         # Coalesce a burst of zoom steps into ONE font apply (see apply_zoom).
         self._zoom_timer = QTimer(self)
         self._zoom_timer.setSingleShot(True)
@@ -3777,7 +3842,11 @@ class SecureTerminal(_RenderedTextView):
         self._sync_update = False
         self._sync_timer.stop()
         if self._grid_mode():
-            self._render_tui()
+            # A backlog renders now, not via the timer: the next BEGIN would stop it.
+            if self._render_active or self._hidden_backlog():
+                self._render_tui()
+            else:
+                self._render_deferred = True
 
     def _render_frozen(self):
         """Paint the FROZEN expanding-mode frame once, from the SNAPSHOT taken at freeze time
@@ -3878,6 +3947,8 @@ class SecureTerminal(_RenderedTextView):
             self._render_tui_body(screen, bar, at_bottom, prev_scroll)
         finally:
             self._programmatic_scroll = False
+        self._render_deferred = False
+        screen.unrendered_rows = 0
         self.viewport().update()
         # Retain a stable copy of the frame just painted. A dump taken while a later render is
         # deferred (an active selection freezes the rebuild above) pairs THIS grid with the
@@ -3889,6 +3960,25 @@ class SecureTerminal(_RenderedTextView):
         """Coalesce window for the render/paint debounce: interactive 16ms for the
         foreground tab, a slow cadence for a hidden one (see _render_active)."""
         return 16 if self._render_active else self._HIDDEN_RENDER_MS
+
+    def _hidden_backlog(self):
+        """True when a hidden tab must render although nobody looks: enough rows scrolled
+        into pyte's bounded history since the last render that later output could evict
+        them before they reach the document, which may keep more rows than pyte does."""
+        screen = self._screen
+        return screen is not None and screen.unrendered_rows >= screen.history.size // 4
+
+    def _schedule_render(self):
+        """Output advanced the pyte model: arrange for the document to follow. A hidden tab
+        only notes that it is behind (_render_deferred); set_render_active and
+        _force_current_frame catch up. The backlog render stays on the slow cadence, so a
+        flooding hidden tab cannot starve the visible one."""
+        if not self._render_active:
+            self._render_deferred = True
+            if not self._hidden_backlog():
+                return
+        if not self._render_timer.isActive():
+            self._render_timer.start(self._render_interval())
 
     def set_render_active(self, active):
         """Mark this tab foreground (fast repaint) or background (slow cadence).
@@ -3921,8 +4011,8 @@ class SecureTerminal(_RenderedTextView):
         # that then visibly fills in (the reported tab-switch flash / partial
         # re-render). Force the paint SYNCHRONOUSLY here, on the activation path ONLY
         # (steady-state output keeps the coalesced async update), so the tab is drawn
-        # in one frame. Cheap: the catch-up render now only re-renders rows pyte
-        # marked dirty, so an unchanged hidden tab's activation repaint is near-free.
+        # in one frame. Cheap: the catch-up render only re-renders rows whose cells
+        # changed, so an unchanged hidden tab's activation repaint is near-free.
         self.viewport().repaint()
 
     def _render_tui_body(self, screen, bar, at_bottom, prev_scroll):
@@ -3953,6 +4043,7 @@ class SecureTerminal(_RenderedTextView):
                 self._reset_grid_view()
                 self._alt_view = False
             self._render_primary_grid(screen)
+        self._trim_row_cache(screen)
         self.setUpdatesEnabled(True)
         # Alt-screen has no scrollback -> no vertical scrollbar; primary keeps it.
         # Re-applied every frame so it tracks alt<->primary flips AND a zoom (which
@@ -4161,26 +4252,41 @@ class SecureTerminal(_RenderedTextView):
             runs.append(('', _NO_NL_SENTINEL))
         return runs
 
+    def _cached_row_runs(self, row, columns):
+        """_grid_row_runs(row, columns), reusing the runs computed for this row OBJECT while
+        everything they are built from is unchanged. A scroll moves the row objects, so a row
+        that only moved still hits.
+
+        The hit test compares the cells, it does not consult pyte's `dirty` set: pyte marks
+        the whole screen dirty on a scroll. The comparison is cheap because an unwritten cell
+        is still the same object. `default` is compared because DECSCNM (reverse screen)
+        changes what an unwritten column shows without touching the cells."""
+        entry = self._row_sig_cache.get(id(row))
+        no_newline = getattr(row, 'no_newline', False)
+        if (entry is not None and entry.columns == columns
+                and entry.no_newline == no_newline
+                and entry.default == row.default and entry.cells == row):
+            return entry.runs
+        runs = self._grid_row_runs(row, columns)
+        self._row_sig_cache[id(row)] = _RowRuns(
+            row, dict(row), row.default, no_newline, columns, runs)
+        return runs
+
+    def _trim_row_cache(self, screen):
+        """Forget the rows that left the live grid. Runs after the reconcile, whose promote
+        check still looks up the rows that have just scrolled into history."""
+        live = {id(row) for row in screen.buffer.values()}
+        self._row_sig_cache = {key: entry for key, entry in self._row_sig_cache.items()
+                               if key in live}
+
     def _grid_signatures(self, screen):
         """Run-lists for every live grid row (0..lines-1), reusing the cross-frame
-        cache for any row pyte did not mark dirty since the last consumed frame,
+        cache for any row whose cells did not change (_cached_row_runs),
         plus `last` -- the highest row that renders as non-blank, or the cursor row
         (for the primary view's trailing-blank trim, Bug #64). This is the single
         per-frame cell pass: it feeds BOTH the reconcile signature and the
-        blank-row trim, replacing the old separate full-grid tui_cell scan.
-
-        Only rows in screen.dirty (plus the cursor row, defensive) are reclassified;
-        pyte marks every changed row, and marks ALL rows on a scroll / resize /
-        reset, so a shifted or rebuilt grid always recomputes -- a cached row is
-        therefore byte-identical to a fresh render. dirty is consumed (cleared)
-        here, on the frame it is used; the selection-freeze early return in
-        _render_tui never reaches this, so those rows stay dirty for the next real
-        frame. A cell change pyte does NOT mark dirty for -- theme / mode / marking
-        / palette -- is covered by clearing _row_sig_cache wherever the format
-        caches are cleared."""
+        blank-row trim."""
         columns = screen.columns
-        dirty = screen.dirty
-        cache = self._row_sig_cache
         # pyte's resize() does NOT reposition the cursor on a shrink, so cursor.y can be left
         # BELOW the resized screen (out of bounds). Clamp it: an OOB cursor_y would make
         # `max(last, cursor_y)` return a row past screen.lines, so _render_primary_grid builds
@@ -4191,20 +4297,13 @@ class SecureTerminal(_RenderedTextView):
         all_runs = []
         last = cursor_y
         for y in range(screen.lines):
-            runs = cache.get(y)
-            if runs is None or y in dirty or y == cursor_y:
-                # _grid_row_runs excludes the caret, so the cursor row need not be
-                # forced for correctness; it is one row/frame of insurance against a
-                # future pyte path under-marking the actively-written row.
-                runs = self._grid_row_runs(screen.buffer[y], columns)
-                cache[y] = runs
+            runs = self._cached_row_runs(screen.buffer[y], columns)
             all_runs.append(runs)
             # A row is blank iff every rendered run is spaces. tui_cell maps
             # U+00A0 / tab / ideographic space to visible placeholders (non-space),
             # so a lone marked space keeps its row -- matching the old tui_cell test.
             if any(text.strip(' ') for text, _ in runs):
                 last = y
-        dirty.clear()
         return all_runs, max(last, cursor_y)
 
     def _gridrow_blockdata(self, cell_runs):
@@ -4347,7 +4446,7 @@ class SecureTerminal(_RenderedTextView):
         while (promote < len(self._grid_row_ids)
                and promote < len(new_hist)
                and self._grid_row_ids[promote] == id(new_hist[promote])
-               and self._grid_row_runs(new_hist[promote], columns)
+               and self._cached_row_runs(new_hist[promote], columns)
                    == self._grid_row_sig[promote]):
             promote += 1
         if promote != len(new_hist):
@@ -5459,12 +5558,11 @@ class SecureTerminal(_RenderedTextView):
             self._cap_raw()
             # hold the paint during a synchronized update (the model keeps updating);
             # _end_sync_update renders the completed frame.
-            if not self._sync_update and not self._render_timer.isActive():
+            if not self._sync_update:
                 if self._shot:
                     self._render_tui()           # shot mode: render NOW (byte-stable capture)
                 else:
-                    # ~60fps foreground; slow cadence when this tab is hidden
-                    self._render_timer.start(self._render_interval())
+                    self._schedule_render()
             return
 
         # CLI line mode: display through the escape-stripping pipeline. Prepend any
@@ -5579,11 +5677,10 @@ class SecureTerminal(_RenderedTextView):
                 # Flag the un-terminated row for the left gutter, then break (mirrors the
                 # CLI cell path). The flag rides the pyte ROW OBJECT, so it scrolls into
                 # history with the row (identity preserved) rather than living as cell
-                # content -- unforgeable and copy-safe. Mark the row dirty so the next
-                # frame re-renders it and stamps the gutter annotation onto its block.
+                # content -- unforgeable and copy-safe. The row cache compares the flag, so
+                # the next frame re-renders the row and stamps the gutter annotation.
                 y = min(scr.cursor.y, scr.lines - 1)
                 scr.buffer[y].no_newline = True
-                scr.dirty.add(y)
                 prefix = b'\r\n' + prefix
             capped = self._feed_stream(prefix + _PROMPT_START_BYTES + part) or capped
         return capped
@@ -5987,7 +6084,7 @@ class SecureTerminal(_RenderedTextView):
         self._fmt_cache.clear()
         self._space_vis_cache.clear()   # OSC 10/11 move the base bg -> verdict changes
         self._grid_mark_cache.clear()   # markings-off grid formats clone _pyte_format
-        self._row_sig_cache.clear()     # palette recolours cells with no pyte dirty mark
+        self._row_sig_cache.clear()     # palette recolours cells without changing them
 
     def _osc_clipboard_read(self):
         """OSC 52 READ query. Answering exfiltrates the clipboard (which may hold
@@ -6225,6 +6322,7 @@ class SecureTerminal(_RenderedTextView):
         when a tab is closed so the shell does not linger, and on app quit so the
         pty machinery is torn down inside the event loop, not during teardown."""
         self._render_timer.stop()          # no pending paint fires into teardown
+        self._render_deferred = False      # nor a getter's catch-up render
         self._blink_timer.stop()           # nor a cursor-blink paint into teardown
         if self._survivor_timer is not None:
             self._survivor_timer.stop()    # a pending grace-SIGKILL must not fire post-close
@@ -6574,13 +6672,14 @@ class SecureTerminal(_RenderedTextView):
 
     def _force_current_frame(self):
         """Make the document reflect the LATEST output now, whatever the render
-        cadence. CLI: flush the debounced line paint. GRID: fire a pending debounced
-        render -- a hidden tab coalesces at the slow cadence, so its last painted
-        frame can trail the pyte model by up to _HIDDEN_RENDER_MS. Every external
-        text getter (toPlainText / transcript_text) calls this so a save / copy /
-        session-cap of a background tab is never a frame stale."""
+        cadence. CLI: flush the debounced line paint. GRID: run a pending render -- a
+        hidden tab is not rendered at all, so its document can trail the pyte model by
+        any amount. Everything that reads the document of a tab that may be hidden
+        (toPlainText / transcript_text, search) calls this first."""
         self._flush_paint()
-        if self._grid_mode() and self._render_timer.isActive():
+        # A synchronized update is held as a unit: its half-drawn frame is never shown.
+        deferred = self._render_deferred and not self._sync_update
+        if self._grid_mode() and (deferred or self._render_timer.isActive()):
             self._render_timer.stop()
             self._render_tui()
 
@@ -6731,12 +6830,9 @@ class SecureTerminal(_RenderedTextView):
         path = self._transcript_path()
         if path is None:  # pragma: no cover - the debounce timer only fires when a path is set
             return
-        # Force any pending debounced GRID render first, so the transcript reflects the
-        # LATEST frame regardless of timer ordering (under load the render debounce can slip
-        # past this one). CLI mode needs no equivalent: transcript_text() flushes its paint.
-        if self._grid_mode() and self._render_timer.isActive():
-            self._render_timer.stop()
-            self._render_tui()
+        # Force any pending render first, so the transcript reflects the LATEST frame
+        # regardless of timer ordering (under load the render debounce can slip past this one).
+        self._force_current_frame()
         tmp = None
         try:
             text = self.transcript_text()

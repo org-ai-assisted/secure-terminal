@@ -3284,6 +3284,7 @@ class MainWindow(QMainWindow):
             term.setExtraSelections([])
             return 0
         selections = []
+        term._force_current_frame()      # a hidden tab's document trails its output
         doc = term.document()
         cursor = QTextCursor(doc)
         fmt = self._find_format()
@@ -3376,6 +3377,7 @@ class MainWindow(QMainWindow):
             other = self.tabs.widget(idx)
             if not isinstance(other, SecureTerminal):
                 continue                  # skip a not-yet-restored placeholder tab
+            other._force_current_frame()  # a hidden tab's document trails its output
             cursor = other.textCursor()
             cursor.movePosition(QTextCursor.MoveOperation.End if backward
                                 else QTextCursor.MoveOperation.Start)
@@ -3698,8 +3700,8 @@ class MainWindow(QMainWindow):
 
     def _update_render_active(self):
         """Only the foreground tab repaints at interactive speed. Every hidden tab
-        still feeds its pyte model on each read, but coalesces the expensive
-        per-cell document rebuild to a slow cadence, so many background TUIs cannot
+        still feeds its pyte model on each read, but defers the expensive per-cell
+        document rebuild until the document is needed, so many background TUIs cannot
         saturate the single GIL-bound render thread and lag the foreground tab's
         echo. Idempotent: safe to call on every currentChanged."""
         cur = self.tabs.currentWidget()
