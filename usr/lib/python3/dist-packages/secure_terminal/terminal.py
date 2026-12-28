@@ -74,6 +74,8 @@ import subprocess
 import tempfile
 import time
 import base64
+import bisect
+import collections
 import urllib.parse
 import fcntl
 import signal
@@ -102,26 +104,44 @@ from wcwidth import wcwidth
 _TUI_COMBINE_CAP = 32
 
 
-class _DefaultTabStops:
-    """Tab stops every 8 columns at any width, plus the columns a program changed."""
+class _TabStops:
+    """Tab stops, by default every 8 columns at any width. Kept sorted: a program can send
+    tens of thousands of tabs in one read, so finding the next stop must not scan the row."""
 
     def __init__(self):
-        self._changed = set()
+        self._stops = []
+        self._filled = 8                 # the default stops below this column are in _stops
+        self._default = True
 
-    @staticmethod
-    def _is_default(column):
-        return column > 0 and column % 8 == 0
+    def _find(self, column):
+        """The index of the first stop at or after `column`."""
+        if self._default and column >= self._filled:
+            end = (column // 8 + 1) * 8
+            self._stops.extend(range(self._filled, end, 8))
+            self._filled = end
+        return bisect.bisect_left(self._stops, column)
 
     def __contains__(self, column):
-        return self._is_default(column) != (column in self._changed)
+        index = self._find(column)
+        return self._stops[index:index + 1] == [column]
 
     def add(self, column):
         if column not in self:
-            self._changed ^= {column}
+            self._stops.insert(self._find(column), column)
 
     def discard(self, column):
         if column in self:
-            self._changed ^= {column}
+            del self._stops[self._find(column)]
+
+    def clear(self):
+        self._stops = []
+        self._default = False
+
+    def after(self, column, last):
+        """The first stop after `column`, at most `last`."""
+        self._find(last)
+        index = self._find(column + 1)
+        return min(self._stops[index], last) if index < len(self._stops) else last
 
 
 class _SafeHistoryScreen(pyte.HistoryScreen):
@@ -148,15 +168,32 @@ class _SafeHistoryScreen(pyte.HistoryScreen):
     # read. Annotation only (no value) -- pyte's __init__ still sets the instance values.
     lines: int
     columns: int
-    tabstops: Any                    # _DefaultTabStops, or a plain set after ESC[3g
+    tabstops: _TabStops
 
-    # Rows pushed into history.top since the last render. A hidden tab is not rendered, so
-    # this tells how close its unrendered rows are to being evicted (see _schedule_render).
-    unrendered_rows = 0
+    # Rows pushed into history.top since the last render, and those of them its bound has
+    # already dropped. The renderer appends both, so neither a burst between two renders nor
+    # one large read loses output. Bounded as well: rendering may be paused for long.
+    unrendered_rows: int
+    evicted: collections.deque
+
+    def _reset_history(self):
+        super()._reset_history()
+        self.unrendered_rows = 0
+        self.evicted = collections.deque(maxlen=self.history.size)
+
+    def scrolled_rows(self):
+        """Every row above the grid that is still held, oldest first."""
+        return [*self.evicted, *self.history.top]
+
+    def _before_scroll_off(self):
+        top = self.history.top
+        if len(top) == top.maxlen and self.unrendered_rows >= top.maxlen:
+            self.evicted.append(top[0])
+        self.unrendered_rows += 1
 
     def index(self):
         if self.cursor.y == (self.margins.bottom if self.margins else self.lines - 1):
-            self.unrendered_rows += 1
+            self._before_scroll_off()
         super().index()
 
     def select_graphic_rendition(self, *attrs, private=False, **kwargs):
@@ -324,12 +361,10 @@ class _SafeHistoryScreen(pyte.HistoryScreen):
     def reset_tabstops(self):
         # Kept independent of the grid width, as in xterm: a resize neither loses a stop nor
         # brings a cleared one back. tab() clamps to the grid.
-        self.tabstops = _DefaultTabStops()
+        self.tabstops = _TabStops()
 
     def tab(self, *_extra, **_kwargs):
-        last = self.columns - 1
-        self.cursor.x = next((column for column in range(self.cursor.x + 1, last)
-                              if column in self.tabstops), last)
+        self.cursor.x = self.tabstops.after(self.cursor.x, self.columns - 1)
 
     # With a wrap pending, pyte's cursor.x is one past the last column it stands on.
     def set_tab_stop(self, *_extra, **_kwargs):
@@ -338,8 +373,8 @@ class _SafeHistoryScreen(pyte.HistoryScreen):
     def clear_tab_stop(self, how=0, *_extra, **_kwargs):
         if how == 0:
             self.tabstops.discard(min(self.cursor.x, self.columns - 1))
-        else:
-            super().clear_tab_stop(how)
+        elif how == 3:
+            self.tabstops.clear()
 
     def resize(self, lines=None, columns=None):
         super().resize(lines, columns)
@@ -378,8 +413,8 @@ class _SafeHistoryScreen(pyte.HistoryScreen):
             # that still fits the cursor -- nothing is promoted, so a fixed canvas stays one.
             scroll_off = max(0, (self.cursor.y + 1) - lines)
             for y in range(scroll_off):
+                self._before_scroll_off()
                 self.history.top.append(self.buffer[y])
-            self.unrendered_rows += scroll_off
             # Shift the kept rows up by scroll_off; the membership test avoids materialising a
             # phantom blank for a never-written (sparse) source row.
             kept = {y: self.buffer[y + scroll_off]
@@ -2467,6 +2502,7 @@ class SecureTerminal(_RenderedTextView):
         # restores this. The protection is restore-on-LEAVE: alt ENTRY deliberately KEEPS the
         # primary region (a real terminal's smcup carries no region reset), never clears it.
         self._alt_saved_margins = None
+        self._alt_saved_unrendered: Any = None   # its unrendered_rows and evicted rows
         # Entry-time grid size, so _alt_leave can reconcile the restored primary to a size
         # the window CHANGED during the alt session (the snapshot below is at ENTRY size).
         self._alt_saved_size = None
@@ -2696,7 +2732,6 @@ class SecureTerminal(_RenderedTextView):
         self._render_active = True
         self._HIDDEN_RENDER_MS = 500
         self._render_deferred = False     # the model is ahead of the document
-        self._rendered_early = False      # see _render_before_eviction
         # Coalesce a burst of zoom steps into ONE font apply (see apply_zoom).
         self._zoom_timer = QTimer(self)
         self._zoom_timer.setSingleShot(True)
@@ -3807,6 +3842,9 @@ class SecureTerminal(_RenderedTextView):
         """Start the grid view from a clean document: the next render rebuilds the
         whole scrollback + grid (all history rows count as new)."""
         self.clear()
+        if self._screen is not None:
+            self._screen.unrendered_rows = max(self._screen.unrendered_rows,
+                                               len(self._screen.history.top))
         self._top_rows = []
         self._grid_rows = 0
         self._grid_row_ids = []
@@ -4032,8 +4070,8 @@ class SecureTerminal(_RenderedTextView):
         finally:
             self._programmatic_scroll = False
         self._render_deferred = False
-        self._rendered_early = False
         screen.unrendered_rows = 0
+        screen.evicted.clear()
         self.viewport().update()
         # Retain a stable copy of the frame just painted. A dump taken while a later render is
         # deferred (an active selection freezes the rebuild above) pairs THIS grid with the
@@ -4054,21 +4092,6 @@ class SecureTerminal(_RenderedTextView):
         # The alternate screen has no scrollback; the primary was rendered on entry.
         return (screen is not None and self._alt_saved is None
                 and screen.unrendered_rows >= screen.history.size // 4)
-
-    def _render_before_eviction(self, data):
-        """Render a hidden tab before feeding a read that could evict rows its document does
-        not have: a burst can outrun the slow cadence. Only once until the next regular
-        render, or a flooding hidden tab would starve the visible one. Also during a
-        synchronized update: its half-drawn frame shows less harm than lost output."""
-        screen = self._screen
-        if (screen is None or self._render_active or self._rendered_early
-                or self._alt_screen or self._alt_saved is not None
-                or not self._grid_mode()):
-            return
-        incoming = data.count(b'\n') + len(data) // screen.columns
-        if screen.unrendered_rows and screen.unrendered_rows + incoming > screen.history.size:
-            self._render_tui()
-            self._rendered_early = True
 
     def _schedule_render(self):
         """Output advanced the pyte model: arrange for the document to follow. A hidden tab
@@ -4536,7 +4559,7 @@ class SecureTerminal(_RenderedTextView):
         target = [screen.buffer[y] for y in range(last + 1)]
         tsig = all_runs[:last + 1]
 
-        hist = list(screen.history.top)
+        hist = screen.scrolled_rows()
         new_hist = self._new_history_rows(hist)
         # Promote the leading grid rows that have scrolled into history: their
         # blocks are already in the document, in order, so keep them as permanent
@@ -4662,7 +4685,7 @@ class SecureTerminal(_RenderedTextView):
     def _append_scrollback(self, screen):
         """Append the newly scrolled-off history rows (identified by object, so
         only the new tail is rendered) at the end of the document."""
-        current = list(screen.history.top)
+        current = screen.scrolled_rows()
         new_rows = self._new_history_rows(current)
         if new_rows:
             cur = self.textCursor()
@@ -5584,7 +5607,6 @@ class SecureTerminal(_RenderedTextView):
             k = _alt_partial_tail(feed)         # hold back ONLY a split-marker tail
             self._alt_feed_carry = feed[len(feed) - k:] if k else b''
             stream = feed[:len(feed) - k] if k else feed
-            self._render_before_eviction(stream)
             if self._feed_prompt_aware(stream):
                 # ONLY when this read hit the _ALT_TRANSITIONS_MAX cap: past the cap the
                 # snapshot machine STOPPED mutating while the flag's scan ran unbounded, so a
@@ -5911,6 +5933,8 @@ class SecureTerminal(_RenderedTextView):
             s.history._replace(top=copy.copy(s.history.top),
                                bottom=copy.copy(s.history.bottom)),
             copy.copy(s.cursor))
+        # Only non-empty when a selection or freeze held the render above.
+        self._alt_saved_unrendered = (s.unrendered_rows, s.evicted.copy())
         # Snapshot the primary's margins too (immutable, so no copy). A full-screen alt
         # program that sets a DECSTBM scroll region and exits WITHOUT resetting it would
         # otherwise leave the region set on this shared Screen -- leaking into the primary
@@ -5966,6 +5990,7 @@ class SecureTerminal(_RenderedTextView):
             self._append_exit_snapshot(self._walk_document_text())
         self._screen.buffer, self._screen.history, self._screen.cursor = \
             self._alt_saved
+        self._screen.unrendered_rows, self._screen.evicted = self._alt_saved_unrendered
         # Reconcile the restored primary to a size the window CHANGED during the alt session.
         # _alt_saved is the ENTRY-size snapshot, but a resize while the full-screen program ran
         # left self._screen at a different size; restoring buffer/cursor verbatim would strand
@@ -5991,6 +6016,7 @@ class SecureTerminal(_RenderedTextView):
         self._screen.margins = _saved_m
         self._alt_saved = None
         self._alt_saved_margins = None
+        self._alt_saved_unrendered = None
         self._alt_saved_size = None
         self._alt_owner_pgrp = None
         self._alt_primary_text = ''       # the frozen primary is now restored, live again
@@ -6455,7 +6481,7 @@ class SecureTerminal(_RenderedTextView):
         # A history row keeps its write-time width (pyte never narrows history), so read each to
         # max(columns, its extent); a live buffer row uses scr.columns. Matches the render path.
         rows = [(r, self._history_render_width(r, scr.columns))
-                for r in list(scr.history.top)]
+                for r in scr.scrolled_rows()]
         rows += [(scr.buffer[y], scr.columns) for y in range(scr.lines)]
         lines = []
         buf = ''
