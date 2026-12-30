@@ -36,7 +36,7 @@ concurrency:
 
 jobs:
   dist-ai-fuzz:
-    uses: org-ai-assisted/developer-meta-files/.github/workflows/reusable-dist-ai-tests.yml@master
+    uses: org-ai-assisted/developer-meta-files/.github/workflows/reusable-dist-ai-tests.yml@ai
     with:
       ## Measured at full iteration count: ~50s for the parser suite, ~330s for
       ## the live-widget suite. Both sit inside dist-ai-tests-all's default

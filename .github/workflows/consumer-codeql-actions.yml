@@ -40,7 +40,7 @@ concurrency:
 
 jobs:
   actions:
-    uses: org-ai-assisted/developer-meta-files/.github/workflows/reusable-codeql.yml@master
+    uses: org-ai-assisted/developer-meta-files/.github/workflows/reusable-codeql.yml@ai
     with:
       language: actions
     permissions:
