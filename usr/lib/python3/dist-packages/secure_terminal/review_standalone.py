@@ -18,6 +18,7 @@ a tab or the clipboard controller).
 """
 
 import argparse
+import contextlib
 import sys
 
 from PyQt6.QtWidgets import QApplication, QVBoxLayout, QWidget
@@ -55,11 +56,9 @@ class _StandaloneReview:
     def _note(message):
         # Runs in a Qt slot, where PyQt6 turns an exception into abort(): an unwritable or
         # closed (None) stderr must not cost the exit status.
-        try:
+        with contextlib.suppress(OSError, AttributeError):
             sys.stderr.write(message + '\n')
             sys.stderr.flush()
-        except (OSError, AttributeError):
-            pass
 
     def _report(self, action, text):
         # stdout carries ONLY the delivered payload -- EXACTLY the bytes that would
@@ -116,7 +115,8 @@ def _resolve_payload(args):
     a terminal paste, so the payload is never stripped."""
     if args.text is not None:
         return args.text
-    if sys.stdin.isatty():
+    # None: stdin was closed at startup
+    if sys.stdin is None or sys.stdin.isatty():
         return _SAMPLE
     piped = sys.stdin.read()
     return piped if piped else _SAMPLE
