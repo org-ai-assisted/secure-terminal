@@ -47,6 +47,7 @@ from typing import Any
 import regex
 
 from secure_terminal.sanitize import marking_class
+from secure_terminal.write_all import write_all
 
 # confusable_homoglyphs (a hard dependency, also used by sanitize) decides at the
 # TOKEN level whether a word mixes scripts / poses as ASCII -- the scoping that
@@ -210,17 +211,16 @@ def _buffer(stream):
 
 def _write_tagged(data):
     # Shared emit path for both entry points. tag_text removed every surrogate, so the
-    # UTF-8 re-encode cannot raise. FLUSH explicitly so a deferred write error (ENOSPC /
-    # EFBIG on a redirected file, a buffered write only surfacing at flush) FAILS CLOSED
-    # here (rc 1) -- a silent exit 0 with truncated output would let a downstream capture
-    # read a partial result as complete. BrokenPipeError (downstream closed, e.g. `| head`)
-    # is the benign case: still rc 1, but no diagnostic.
+    # UTF-8 re-encode cannot raise. write_all, so a short write or a write error (ENOSPC /
+    # EFBIG on a redirected file) FAILS CLOSED here (rc 1) -- a silent exit 0 with truncated
+    # output would let a downstream capture read a partial result as complete.
+    # BrokenPipeError (downstream closed, e.g. `| head`) is the benign case: still rc 1, but
+    # no diagnostic.
     out = _buffer(sys.stdout)
     if out is None:
         return 1
     try:
-        out.write(tag_bytes(data).encode('utf-8'))
-        out.flush()
+        write_all(out, tag_bytes(data).encode('utf-8'))
     except BrokenPipeError:
         return 1
     except OSError as exc:
@@ -245,8 +245,7 @@ def _write_tagged_stream():
             line = src.readline()
             if not line:
                 break
-            out.write(tag_bytes(line).encode('utf-8'))
-            out.flush()
+            write_all(out, tag_bytes(line).encode('utf-8'))
     except BrokenPipeError:
         return 1
     except OSError as exc:
@@ -351,13 +350,12 @@ def _write_tagged_json(data):
         sys.stderr.write('unicode-tag: --json: bad request: %s\n' % type(exc).__name__)
         return 1
     # A closed stdout (fd 1 shut at startup -> sys.stdout is None) cannot carry the reply;
-    # exit 1 cleanly rather than AttributeError on `.write`. The TEXT stream is used here
-    # (not `.buffer`), so guard sys.stdout itself.
-    if sys.stdout is None:
+    # exit 1 cleanly rather than AttributeError on `.write`.
+    out = _buffer(sys.stdout)
+    if out is None:
         return 1
     try:
-        sys.stdout.write(json.dumps({JSON_RESULT_KEY: tag_json(value)}))
-        sys.stdout.flush()
+        write_all(out, json.dumps({JSON_RESULT_KEY: tag_json(value)}).encode('ascii'))
     except BrokenPipeError:
         return 1
     except OSError as exc:

@@ -31,6 +31,7 @@ import sys
 from secure_terminal.sanitize import (
     classify_paste, sanitize_clipboard, sanitize_clipboard_unicode,
 )
+from secure_terminal.write_all import write_all
 
 _USAGE = (
     'usage: sclip [--unicode] [--summary]\n'
@@ -94,8 +95,12 @@ def main(argv=None):
     clean = (sanitize_clipboard_unicode if keep_unicode
              else sanitize_clipboard)(text)
     try:
-        sys.stdout.buffer.write(clean.encode('utf-8'))
+        write_all(sys.stdout.buffer, clean.encode('utf-8'))
     except BrokenPipeError:
         # a downstream pipe closed early (e.g. `... | head`): exit 1, no traceback.
+        return 1
+    except OSError as exc:
+        # e.g. a full disk: truncated output must not read as success.
+        sys.stderr.write('sclip: %s\n' % exc)
         return 1
     return 0

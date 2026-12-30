@@ -51,6 +51,7 @@ from secure_terminal.terminal import (
     _build_tui_keys, _build_line_edit_keys, _command_display,
 )
 from secure_terminal.review import ReviewBar
+from secure_terminal.write_all import write_all
 
 
 @functools.lru_cache(maxsize=1)
@@ -7803,13 +7804,14 @@ def _ctl_main(argv):
         sys.stderr.write('secure-terminal ctl: ' + reply.get('error', 'failed')
                          + '\n')
         return 1
+    output = ''
     if args.cmd == 'ls':
         for tab in reply.get('tabs', []):
-            sys.stdout.write('%s\t%s%s\n' % (
+            output += '%s\t%s%s\n' % (
                 tab.get('id'), tab.get('title', ''),
-                '  [tui]' if tab.get('tui') else ''))
+                '  [tui]' if tab.get('tui') else '')
     elif args.cmd == 'dump-tab':
-        sys.stdout.write(reply.get('text', ''))
+        output = reply.get('text', '')
     elif args.cmd == 'dump-state':
         text = reply.get('text', '')
         if args.file:
@@ -7834,9 +7836,15 @@ def _ctl_main(argv):
                                  % (args.file, exc))
                 return 1
         else:
-            sys.stdout.write(text)
+            output = text
     elif args.cmd == 'zoom':
-        sys.stdout.write('%s\n' % reply.get('zoom', ''))
+        output = '%s\n' % reply.get('zoom', '')
+    try:
+        write_all(sys.stdout.buffer, output.encode('utf-8', 'replace'))
+    except OSError as exc:
+        # e.g. a full disk: a truncated dump must not read as success.
+        sys.stderr.write('secure-terminal ctl: %s\n' % exc)
+        return 1
     return 0
 
 

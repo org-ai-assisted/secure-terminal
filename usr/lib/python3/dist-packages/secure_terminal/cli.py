@@ -39,6 +39,7 @@ crafted clipboard break the framing, so this is a best-effort layer, not an abso
 boundary. This wrapper does not judge whether a command is dangerous either.
 """
 
+import io
 import os
 import sys
 import pty
@@ -55,6 +56,7 @@ import argparse
 from secure_terminal.sanitize import (
     render_output, cap_zalgo_show, feed_chunk_carry, DISPLAY_MODES, sanitize_paste,
     ensure_utf8_ctype, scrub_child_env)
+from secure_terminal.write_all import write_all
 
 # Bracketed-paste framing the OUTER terminal wraps a paste in once DECSET 2004 is
 # enabled. Stripped before the child sees it (the child runs TERM=dumb and never
@@ -235,6 +237,7 @@ def _run(argv, mode):
     zalgo_carry = 0             # trailing show-mode combining-mark run, capped across reads
     stdin_fd = sys.stdin.fileno()
     out_fd = sys.stdout.fileno()
+    out = io.FileIO(out_fd, 'w', closefd=False)
     old_attr = None
     paste_state = (False, b'', b'')     # (in_paste, paste_buf, carry) for stdin framing
     if os.isatty(stdin_fd):
@@ -337,7 +340,7 @@ def _run(argv, mode):
                     # homomorphism, per the T1 proof), so a Zalgo flood would reach the
                     # real terminal here. Cap the run at the CLI boundary instead.
                     safe, zalgo_carry = cap_zalgo_show(safe, zalgo_carry)
-                os.write(out_fd, safe.encode('utf-8', 'replace'))
+                write_all(out, safe.encode('utf-8', 'replace'))
             if stdin_fd in readable:
                 try:
                     keys = os.read(stdin_fd, 65536)

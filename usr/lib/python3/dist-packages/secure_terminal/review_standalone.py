@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import QApplication, QVBoxLayout, QWidget
 from secure_terminal import settings
 from secure_terminal.review import ReviewBar
 from secure_terminal.sanitize import THEMES
+from secure_terminal.write_all import write_all
 
 # A benign built-in payload that exercises the review UI when no text is supplied:
 # a non-breaking space (U+00A0) and a zero-width space (U+200B) hidden in an ordinary
@@ -56,15 +57,20 @@ class _StandaloneReview:
         # writes nothing to stdout (a note to stderr instead), so delivering the literal
         # text "rejected" is never confused with a rejection. 'unicode' (Deliver)
         # carries the box plus the neutralized tail; 'reject' carries no text.
+        # A payload that could not be written in full exits 1.
+        status = 0
         if action == 'reject':
             sys.stderr.write('rejected\n')
             sys.stderr.flush()
         else:
-            sys.stdout.write(text or '')
-            sys.stdout.flush()
+            try:
+                write_all(sys.stdout.buffer, (text or '').encode('utf-8', 'replace'))
+            except OSError as exc:
+                sys.stderr.write('secure-terminal-review: %s\n' % exc)
+                status = 1
         app = QApplication.instance()
         if app is not None:
-            app.quit()
+            app.exit(status)
 
     # The three directions dispatch to differently-named methods (see review._KINDS);
     # standalone, all three simply report and quit.
