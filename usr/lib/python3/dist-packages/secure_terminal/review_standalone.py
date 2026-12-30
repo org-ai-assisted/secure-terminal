@@ -25,7 +25,7 @@ from PyQt6.QtWidgets import QApplication, QVBoxLayout, QWidget
 from secure_terminal import settings
 from secure_terminal.review import ReviewBar
 from secure_terminal.sanitize import THEMES
-from secure_terminal.write_all import write_all
+from secure_terminal.write_all import write_stdout
 
 # A benign built-in payload that exercises the review UI when no text is supplied:
 # a non-breaking space (U+00A0) and a zero-width space (U+200B) hidden in an ordinary
@@ -51,6 +51,16 @@ class _StandaloneReview:
     def __init__(self, theme):
         self._theme = theme
 
+    @staticmethod
+    def _note(message):
+        # Runs in a Qt slot, where PyQt6 turns an exception into abort(): an unwritable or
+        # closed (None) stderr must not cost the exit status.
+        try:
+            sys.stderr.write(message + '\n')
+            sys.stderr.flush()
+        except (OSError, AttributeError):
+            pass
+
     def _report(self, action, text):
         # stdout carries ONLY the delivered payload -- EXACTLY the bytes that would
         # cross, no added newline -- so a caller can capture it unambiguously. A Reject
@@ -60,13 +70,12 @@ class _StandaloneReview:
         # A payload that could not be written in full exits 1.
         status = 0
         if action == 'reject':
-            sys.stderr.write('rejected\n')
-            sys.stderr.flush()
+            self._note('rejected')
         else:
             try:
-                write_all(sys.stdout.buffer, (text or '').encode('utf-8', 'replace'))
+                write_stdout((text or '').encode('utf-8', 'replace'))
             except OSError as exc:
-                sys.stderr.write('secure-terminal-review: %s\n' % exc)
+                self._note('secure-terminal-review: %s' % exc)
                 status = 1
         app = QApplication.instance()
         if app is not None:

@@ -13,6 +13,7 @@ too. The caller would then exit 0 with truncated output.
 
 import errno
 import os
+import sys
 
 
 def write_all(stream, data):
@@ -26,3 +27,11 @@ def write_all(stream, data):
             raise OSError(errno.EAGAIN, os.strerror(errno.EAGAIN))
         view = view[written:]
     stream.flush()
+
+
+def write_stdout(data):
+    """write_all() to stdout. Also raises OSError when stdout was closed at startup
+    (`cmd >&-`): Python then sets sys.stdout to None."""
+    if sys.stdout is None:
+        raise OSError(errno.EBADF, os.strerror(errno.EBADF))
+    write_all(sys.stdout.buffer, data)

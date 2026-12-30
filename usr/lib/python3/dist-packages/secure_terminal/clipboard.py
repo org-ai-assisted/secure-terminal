@@ -31,7 +31,7 @@ import sys
 from secure_terminal.sanitize import (
     classify_paste, sanitize_clipboard, sanitize_clipboard_unicode,
 )
-from secure_terminal.write_all import write_all
+from secure_terminal.write_all import write_stdout
 
 _USAGE = (
     'usage: sclip [--unicode] [--summary]\n'
@@ -81,6 +81,10 @@ def main(argv=None):
         else:
             sys.stderr.write('sclip: unknown option: %s\n%s' % (arg, _USAGE))
             return 2
+    if sys.stdin is None:
+        # closed at startup (`sclip <&-`)
+        sys.stderr.write('sclip: stdin is closed\n')
+        return 1
     try:
         data = sys.stdin.buffer.read()
     except OSError as exc:
@@ -95,7 +99,7 @@ def main(argv=None):
     clean = (sanitize_clipboard_unicode if keep_unicode
              else sanitize_clipboard)(text)
     try:
-        write_all(sys.stdout.buffer, clean.encode('utf-8'))
+        write_stdout(clean.encode('utf-8'))
     except BrokenPipeError:
         # a downstream pipe closed early (e.g. `... | head`): exit 1, no traceback.
         return 1

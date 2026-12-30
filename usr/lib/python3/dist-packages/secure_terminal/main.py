@@ -51,7 +51,7 @@ from secure_terminal.terminal import (
     _build_tui_keys, _build_line_edit_keys, _command_display,
 )
 from secure_terminal.review import ReviewBar
-from secure_terminal.write_all import write_all
+from secure_terminal.write_all import write_stdout
 
 
 @functools.lru_cache(maxsize=1)
@@ -7839,12 +7839,14 @@ def _ctl_main(argv):
             output = text
     elif args.cmd == 'zoom':
         output = '%s\n' % reply.get('zoom', '')
-    try:
-        write_all(sys.stdout.buffer, output.encode('utf-8', 'replace'))
-    except OSError as exc:
-        # e.g. a full disk: a truncated dump must not read as success.
-        sys.stderr.write('secure-terminal ctl: %s\n' % exc)
-        return 1
+    # A command without output must succeed without a stdout.
+    if output:
+        try:
+            write_stdout(output.encode('utf-8', 'replace'))
+        except OSError as exc:
+            # e.g. a full disk: a truncated dump must not read as success.
+            sys.stderr.write('secure-terminal ctl: %s\n' % exc)
+            return 1
     return 0
 
 
